@@ -13,21 +13,65 @@ const insertedElements = new Map<string, HTMLElement>();
 /**
  * Inject generated blocks into the live DOM.
  */
+const MAX_INJECT_RETRIES = 10;
+const INJECT_RETRY_INTERVAL_MS = 500;
+
 export function injectBlocks(blocks: BlockReplacement[]): void {
   for (const block of blocks) {
     injectBlock(block);
   }
 }
 
-function injectBlock(block: BlockReplacement): void {
+/**
+ * Try to find an element using the exact selector first, then progressively
+ * relaxed fallbacks (strip nth-of-type, strip classes, try semantic matches).
+ */
+function findElement(selector: string): HTMLElement | null {
+  // 1. Try the exact selector
+  const exact = document.querySelector(selector);
+  if (exact instanceof HTMLElement) return exact;
+
+  // 2. Strip :nth-of-type(...) qualifiers — the DOM index may have shifted
+  const withoutNth = selector.replace(/:nth-of-type\(\d+\)/g, '');
+  if (withoutNth !== selector) {
+    const matches = document.querySelectorAll(withoutNth);
+    if (matches.length === 1 && matches[0] instanceof HTMLElement) {
+      console.log(`[glow] Fallback: found element by stripping nth-of-type from "${selector}"`);
+      return matches[0];
+    }
+  }
+
+  // 3. For child combinator selectors, try matching from the deepest stable anchor
+  //    e.g. "div.hero > div.content > h1" → try just the last 2 parts, then last 1
+  const parts = selector.split(' > ');
+  if (parts.length >= 3) {
+    for (let i = 1; i < parts.length - 1; i++) {
+      const partial = parts.slice(i).join(' > ');
+      const matches = document.querySelectorAll(partial);
+      if (matches.length === 1 && matches[0] instanceof HTMLElement) {
+        console.log(`[glow] Fallback: found element by partial selector "${partial}" from "${selector}"`);
+        return matches[0];
+      }
+    }
+  }
+
+  return null;
+}
+
+function injectBlock(block: BlockReplacement, attempt = 0): void {
   // Skip if already injected for this selector
   if (originalTexts.has(block.selector)) return;
 
-  console.log(`[glow] injectBlock: selector=${block.selector}, insertAfter=${!!block.insertAfter}, hasSlotSelectors=${!!block.slotSelectors}, hasSlotValues=${!!block.slotValues}`);
+  console.log(`[glow] injectBlock: selector=${block.selector}, insertAfter=${!!block.insertAfter}, hasSlotSelectors=${!!block.slotSelectors}, hasSlotValues=${!!block.slotValues}, attempt=${attempt}`);
 
-  const reference = document.querySelector(block.selector);
-  if (!reference || !(reference instanceof HTMLElement)) {
-    console.warn(`[glow] Selector not found: "${block.selector}"`);
+  const reference = findElement(block.selector);
+  if (!reference) {
+    if (attempt < MAX_INJECT_RETRIES) {
+      console.log(`[glow] Selector not found: "${block.selector}", retrying in ${INJECT_RETRY_INTERVAL_MS}ms (${attempt + 1}/${MAX_INJECT_RETRIES})`);
+      setTimeout(() => injectBlock(block, attempt + 1), INJECT_RETRY_INTERVAL_MS);
+      return;
+    }
+    console.warn(`[glow] Selector not found after ${MAX_INJECT_RETRIES} retries: "${block.selector}"`);
     return;
   }
 
@@ -37,13 +81,13 @@ function injectBlock(block: BlockReplacement): void {
     return;
   }
 
-  // Mode 2: In-place replacement (text + images)
+  // Mode 2: In-place replacement (text + images) — preferred injection mode
   if (block.slotSelectors && block.slotValues) {
     injectInPlace(block, reference);
     return;
   }
 
-  // Mode 3: Fallback overlay
+  // Mode 3: Fallback overlay — replaces the element visually
   injectOverlay(block, reference);
 }
 

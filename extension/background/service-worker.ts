@@ -81,8 +81,16 @@ async function getApiKey(): Promise<string | null> {
 
 async function setApiKey(key: string): Promise<void> {
   await chrome.storage.local.set({ cerebras_api_key: key });
-  // Re-initialize orchestrator with new key
   await initOrchestrator();
+}
+
+async function getWorkerHost(): Promise<string> {
+  const result = await chrome.storage.local.get('worker_host');
+  return result.worker_host ?? '';
+}
+
+async function setWorkerHost(host: string): Promise<void> {
+  await chrome.storage.local.set({ worker_host: host });
 }
 
 let storageAdapter: IndexedDBStorageAdapter | null = null;
@@ -152,8 +160,96 @@ const tabPageUrls = new Map<number, string>();
 /** Track the generation source for chatgpt signals per tab. */
 const tabHasChatGptSignals = new Map<number, boolean>();
 
-/** Track accumulated intent per tab (separate from orchestrator). */
+/**
+ * Track accumulated intent per tab.
+ * Uses chrome.storage.session as backing store to survive SW dormancy.
+ * The in-memory Map is a write-through cache.
+ */
 const tabIntents = new Map<number, import('@glow/core').IntentVector>();
+
+/** Track which tab+pageUrl combos have been indexed (LIVE_INDEX received). */
+const indexedPages = new Map<number, string>();
+
+/** Pending index resolvers — handleGenerate can await indexing completion. */
+const pendingIndexResolvers = new Map<number, Array<() => void>>();
+
+/** Check if chrome.storage.session is available (MV3, Chrome 102+). */
+const hasSessionStorage = typeof chrome !== 'undefined' && chrome.storage?.session != null;
+
+/** Persist tabIntents to chrome.storage.session so SW restarts don't lose state. */
+function persistIntent(tabId: number, intent: import('@glow/core').IntentVector): void {
+  tabIntents.set(tabId, intent);
+  if (!hasSessionStorage) return;
+  try {
+    chrome.storage.session.get('tabIntents', (result) => {
+      if (chrome.runtime.lastError) return;
+      const stored = result?.tabIntents ?? {};
+      stored[String(tabId)] = intent;
+      chrome.storage.session.set({ tabIntents: stored });
+    });
+  } catch { /* ignore */ }
+}
+
+/** Also persist page URLs. */
+function persistPageUrl(tabId: number, url: string): void {
+  tabPageUrls.set(tabId, url);
+  if (!hasSessionStorage) return;
+  try {
+    chrome.storage.session.get('tabPageUrls', (result) => {
+      if (chrome.runtime.lastError) return;
+      const stored = result?.tabPageUrls ?? {};
+      stored[String(tabId)] = url;
+      chrome.storage.session.set({ tabPageUrls: stored });
+    });
+  } catch { /* ignore */ }
+}
+
+/**
+ * Restore persisted state on SW startup.
+ * Returns a promise so handlers can await it before accessing tabIntents.
+ */
+let restorePromise: Promise<void> | null = null;
+
+function restorePersistedState(): Promise<void> {
+  if (!hasSessionStorage) return Promise.resolve();
+  if (restorePromise) return restorePromise;
+
+  restorePromise = new Promise<void>((resolve) => {
+    try {
+      chrome.storage.session.get(['tabIntents', 'tabPageUrls'], (result) => {
+        if (chrome.runtime.lastError) {
+          console.warn(`[glow] Failed to restore session state:`, chrome.runtime.lastError.message);
+          resolve();
+          return;
+        }
+        if (result?.tabIntents) {
+          for (const [tabId, intent] of Object.entries(result.tabIntents)) {
+            tabIntents.set(Number(tabId), intent as import('@glow/core').IntentVector);
+          }
+          console.log(`[glow] Restored ${tabIntents.size} tab intents from session storage`);
+        }
+        if (result?.tabPageUrls) {
+          for (const [tabId, url] of Object.entries(result.tabPageUrls)) {
+            tabPageUrls.set(Number(tabId), url as string);
+          }
+        }
+        resolve();
+      });
+    } catch (err) {
+      console.warn(`[glow] Session storage restore error:`, err);
+      resolve();
+    }
+  });
+  return restorePromise;
+}
+
+/** Ensure persisted state is restored before accessing tabIntents/tabPageUrls. */
+async function ensureRestored(): Promise<void> {
+  if (restorePromise) await restorePromise;
+}
+
+// Restore state immediately on SW load
+restorePersistedState();
 
 /**
  * Handle a signal batch: update intent only, do NOT generate blocks.
@@ -163,9 +259,10 @@ async function handleSignalBatch(
   msg: SignalBatchMessage,
   tabId: number,
 ): Promise<void> {
+  await ensureRestored();
   const siteId = new URL(msg.pageUrl).hostname;
   sessionManager.getSession(tabId, siteId);
-  tabPageUrls.set(tabId, msg.pageUrl);
+  persistPageUrl(tabId, msg.pageUrl);
 
   // Track if chatgpt signals have been ingested
   const hasChatGpt = msg.signals.some((s) => (s.data as any).source === 'chatgpt');
@@ -186,13 +283,13 @@ async function handleSignalBatch(
   // Update intent state only (no generation)
   const currentIntent = tabIntents.get(tabId) ?? null;
   const intent = intentEngine.ingestSignals(currentIntent, msg.signals);
-  tabIntents.set(tabId, intent);
+  persistIntent(tabId, intent);
 
   // Sync intent to orchestrator so it's ready when Generate is clicked
   const session = sessionManager.getSession(tabId, siteId);
   orchestrator?.updateIntent(session.sessionId, intent);
 
-  console.log(`[glow] Intent updated: archetype=${intent.archetype}, confidence=${intent.confidence.toFixed(3)}, signals=${intent.signalCount}`);
+  console.log(`[glow] Intent updated: archetype=${intent.archetype}, confidence=${intent.confidence.toFixed(3)}, signals=${intent.signalCount}, topics=[${intent.topics.join(', ')}]`);
   sessionManager.updateIntent(tabId, intent);
 
   notifyPanel(tabId, {
@@ -210,6 +307,7 @@ async function handleGenerate(
   msg: GenerateMessage,
   tabId: number,
 ): Promise<BlockReplacement[]> {
+  await ensureRestored();
   if (processingTabs.has(tabId)) return [];
 
   const pageUrl = tabPageUrls.get(tabId) ?? '';
@@ -220,6 +318,37 @@ async function handleGenerate(
 
   const siteId = new URL(pageUrl).hostname;
   const session = sessionManager.getSession(tabId, siteId);
+
+  // Ensure the page has been indexed before generating.
+  // If LIVE_INDEX hasn't arrived yet, request a re-index and wait up to 5s.
+  const indexedUrl = indexedPages.get(tabId);
+  if (indexedUrl !== pageUrl) {
+    console.log(`[glow] Page not yet indexed (have="${indexedUrl ?? 'none'}", need="${pageUrl}"). Requesting re-index...`);
+    // Ask content script to re-index
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: 'REINDEX' });
+    } catch (e) {
+      console.warn(`[glow] Could not send REINDEX to tab ${tabId}:`, e);
+    }
+    // Wait for LIVE_INDEX to arrive (with timeout)
+    await new Promise<void>((resolve) => {
+      // Check again — might have arrived while we were sending the message
+      if (indexedPages.get(tabId) === pageUrl) { resolve(); return; }
+      const resolvers = pendingIndexResolvers.get(tabId) ?? [];
+      resolvers.push(resolve);
+      pendingIndexResolvers.set(tabId, resolvers);
+      setTimeout(() => {
+        // Timeout — proceed anyway (will show 0 atoms/templates in report)
+        const arr = pendingIndexResolvers.get(tabId);
+        if (arr) {
+          const idx = arr.indexOf(resolve);
+          if (idx >= 0) arr.splice(idx, 1);
+        }
+        resolve();
+      }, 5000);
+    });
+    console.log(`[glow] Index wait complete for tab ${tabId}, indexed=${indexedPages.get(tabId) === pageUrl}`);
+  }
 
   if (!orchestrator) {
     await initOrchestrator(siteId);
@@ -233,10 +362,20 @@ async function handleGenerate(
   setIconState(tabId, 'generating');
 
   try {
-    console.log(`[glow] Generating blocks (source=${msg.source}) for ${siteId}`);
+    // Log what's actually in storage for this site
+    const storage = getStorage();
+    const indexStats = await storage.getIndexStats(siteId);
+    console.log(`[glow] Generating blocks (source=${msg.source}) for ${siteId} — IndexedDB has ${indexStats.atomCount} atoms, ${indexStats.templateCount} templates`);
+
+    // Re-sync intent from tabIntents into orchestrator (may have been lost on SW restart or orchestrator re-creation)
+    const currentIntent = tabIntents.get(tabId);
+    const session_ = sessionManager.getSession(tabId, siteId);
+    if (currentIntent) {
+      orchestrator.updateIntent(session_.sessionId, currentIntent);
+      console.log(`[glow] Synced intent: archetype=${currentIntent.archetype}, confidence=${currentIntent.confidence.toFixed(3)}, topics=[${currentIntent.topics.join(', ')}]`);
+    }
 
     // Clear generated templates so all positions get fresh blocks
-    const session_ = sessionManager.getSession(tabId, siteId);
     orchestrator.clearGeneratedTemplates(session_.sessionId);
 
     const result = await orchestrator.process(
@@ -260,6 +399,51 @@ async function handleGenerate(
         source: msg.source,
       });
     }
+
+    // Send generation report to the panel
+    const intentForReport = currentIntent ?? result.intent;
+
+    // Use the orchestrator's full template results (includes skipped/failed with reasons)
+    const templateResults = result.generationReport?.templateResults ?? result.blocks.map((b) => ({
+      templateId: b.templateId,
+      selector: b.selector,
+      position: '',
+      slotCount: b.slotValues ? Object.keys(b.slotValues).length : 0,
+      status: 'generated' as const,
+      slotValues: b.slotValues,
+      generationTimeMs: b.generationTimeMs,
+      model: b.model,
+    }));
+
+    // Use the orchestrator's report which correctly filters atoms/templates to the current page.
+    const reportContent = {
+      totalAtoms: result.generationReport?.totalAtoms ?? 0,
+      currentPageAtoms: result.generationReport?.currentPageAtoms ?? 0,
+      totalTemplates: result.generationReport?.totalTemplates ?? 0,
+      currentPageTemplates: result.generationReport?.currentPageTemplates ?? 0,
+    };
+    console.log(`[glow] GENERATION_REPORT: atoms=${reportContent.currentPageAtoms}, templates=${reportContent.currentPageTemplates}, blocks=${result.blocks.length}`);
+
+    notifyPanel(tabId, {
+      type: 'GENERATION_REPORT',
+      report: {
+        source: msg.source,
+        timestamp: Date.now(),
+        intent: {
+          archetype: intentForReport.archetype,
+          confidence: intentForReport.confidence,
+          topics: intentForReport.topics,
+          signalCount: intentForReport.signalCount,
+          contentDepth: intentForReport.contentDepth,
+          audienceMode: intentForReport.audienceMode,
+          emotionalRegister: intentForReport.emotionalRegister,
+        },
+        content: reportContent,
+        templateResults,
+        totalTimeMs: result.totalTimeMs,
+        blocksGenerated: result.blocks.length,
+      },
+    });
 
     // Send blocks to the content script for injection
     if (result.blocks.length > 0 && tabId > 0) {
@@ -297,6 +481,20 @@ async function handleClearAll(tabId: number): Promise<void> {
   tabPageUrls.delete(tabId);
   tabHasChatGptSignals.delete(tabId);
   processingTabs.delete(tabId);
+
+  // Clear from session storage too
+  if (hasSessionStorage) {
+    try {
+      chrome.storage.session.get(['tabIntents', 'tabPageUrls'], (result) => {
+        if (chrome.runtime.lastError) return;
+        const intents = result?.tabIntents ?? {};
+        const urls = result?.tabPageUrls ?? {};
+        delete intents[String(tabId)];
+        delete urls[String(tabId)];
+        chrome.storage.session.set({ tabIntents: intents, tabPageUrls: urls });
+      });
+    } catch { /* ignore */ }
+  }
 
   // Clear session
   sessionManager.removeSession(tabId);
@@ -363,6 +561,69 @@ async function handleImportIndex(
   }
 }
 
+async function handleLiveIndex(
+  msg: { siteId: string; pageUrl: string; atoms: any[]; templates: any[]; brandProfile: any },
+  senderTabId: number,
+): Promise<{ success: boolean; atomCount: number; templateCount: number }> {
+  try {
+    const storage = getStorage();
+
+    console.log(`[glow] Live index: storing ${msg.atoms.length} atoms, ${msg.templates.length} templates for ${msg.siteId}`);
+
+    await storage.storeAtoms(msg.atoms);
+    await storage.storeTemplates(msg.templates);
+    await storage.storeBrandProfile(msg.brandProfile);
+
+    // Initialize orchestrator if it doesn't exist yet — but DON'T destroy an
+    // existing one, because that wipes accumulated intent state.
+    if (!orchestrator) {
+      await initOrchestrator(msg.siteId);
+    }
+
+    // Mark this tab+page as indexed and resolve any pending waiters
+    indexedPages.set(senderTabId, msg.pageUrl);
+    const resolvers = pendingIndexResolvers.get(senderTabId);
+    if (resolvers) {
+      for (const resolve of resolvers) resolve();
+      pendingIndexResolvers.delete(senderTabId);
+    }
+
+    // Notify panel about the index update
+    notifyPanel(senderTabId, {
+      type: 'INDEX_UPDATED',
+      atomCount: msg.atoms.length,
+      templateCount: msg.templates.length,
+      siteId: msg.siteId,
+      pageUrl: msg.pageUrl,
+      source: 'live',
+    });
+
+    return {
+      success: true,
+      atomCount: msg.atoms.length,
+      templateCount: msg.templates.length,
+    };
+  } catch (err) {
+    console.error(`[glow] Live index storage error:`, err);
+    return { success: false, atomCount: 0, templateCount: 0 };
+  }
+}
+
+async function handleExportIndex(
+  siteId: string,
+): Promise<{ atoms: any[]; templates: any[]; brandProfile: any; siteId: string } | null> {
+  try {
+    const storage = getStorage();
+    const atoms = await storage.getAllAtoms(siteId);
+    const templates = await storage.getAllTemplates(siteId);
+    const brandProfile = await storage.getBrandProfile(siteId);
+    return { siteId, atoms, templates, brandProfile };
+  } catch (err) {
+    console.error(`[glow] Export index error:`, err);
+    return null;
+  }
+}
+
 async function handleGetIndexStatus(
   siteId: string,
 ): Promise<{ indexed: boolean; atomCount: number; templateCount: number }> {
@@ -411,6 +672,27 @@ chrome.runtime.onMessage.addListener(
         return true;
       }
 
+      case 'CLEAR_INDEX': {
+        const storage = getStorage();
+        storage.clear().then(() => {
+          orchestrator = null;
+          sendResponse({ ok: true });
+        });
+        return true;
+      }
+
+      case 'FOCUS_BLOCK': {
+        const focusTabId = message.tabId ?? tabId;
+        if (focusTabId > 0) {
+          chrome.tabs.sendMessage(focusTabId, {
+            type: 'FOCUS_BLOCK',
+            selector: message.selector,
+          });
+        }
+        sendResponse({ ok: true });
+        return false;
+      }
+
       case 'SET_API_KEY':
         setApiKey(message.apiKey).then(() => {
           sendResponse({ success: true });
@@ -420,6 +702,18 @@ chrome.runtime.onMessage.addListener(
       case 'GET_API_KEY':
         getApiKey().then((apiKey) => {
           sendResponse({ apiKey });
+        });
+        return true;
+
+      case 'SET_SERVER_HOST':
+        setWorkerHost(message.serverHost).then(() => {
+          sendResponse({ success: true });
+        });
+        return true;
+
+      case 'GET_SERVER_HOST':
+        getWorkerHost().then((serverHost) => {
+          sendResponse({ serverHost });
         });
         return true;
 
@@ -448,6 +742,18 @@ chrome.runtime.onMessage.addListener(
 
       case 'IMPORT_INDEX':
         handleImportIndex(message).then((result) => {
+          sendResponse(result);
+        });
+        return true;
+
+      case 'LIVE_INDEX':
+        handleLiveIndex(message, tabId).then((result) => {
+          sendResponse(result);
+        });
+        return true;
+
+      case 'EXPORT_INDEX':
+        handleExportIndex(message.siteId).then((result) => {
           sendResponse(result);
         });
         return true;

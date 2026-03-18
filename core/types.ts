@@ -187,8 +187,10 @@ export interface IntentVector {
   archetype: IntentArchetype;
   confidence: number;
   topicEmbedding: number[];
-  /** Topic keywords extracted from signals (search queries, ChatGPT conversations). */
+  /** Topic keywords extracted from signals, sorted by importance (highest first). */
   topics: string[];
+  /** Normalized scores (0-1) for each topic, same order as topics array. */
+  topicScores?: number[];
   audienceMode: AudienceDepth;
   contentDepth: ContentDepth;
   emotionalRegister: EmotionalRegister;
@@ -438,6 +440,8 @@ export interface BlockReplacement {
   confidence: number;
   /** Slot values for in-place text replacement (preserves original markup). */
   slotValues?: Record<string, string>;
+  /** Original content for each slot before generation. */
+  originalSlotValues?: Record<string, string>;
   /** CSS selectors for each slot, relative to the block container. */
   slotSelectors?: Record<string, string>;
   /** If true, insert new content after the selector instead of modifying it. */
@@ -451,6 +455,26 @@ export interface PipelineResult {
   intent: IntentVector;
   totalTimeMs: number;
   cacheHit: boolean;
+  /** Internal generation report for debugging — not part of public API. */
+  generationReport?: {
+    totalAtoms: number;
+    currentPageAtoms: number;
+    totalTemplates: number;
+    currentPageTemplates: number;
+    templateResults: {
+      templateId: string;
+      selector: string;
+      position: string;
+      slotCount: number;
+      status: 'generated' | 'skipped' | 'failed';
+      reason?: string;
+      prompt?: { system: string; user: string; estimatedTokens: number };
+      response?: string;
+      slotValues?: Record<string, string>;
+      generationTimeMs?: number;
+      model?: string;
+    }[];
+  };
 }
 
 // =============================================================================
@@ -478,6 +502,8 @@ export interface ContentIndex {
 // =============================================================================
 
 export const MAX_GENERATION_TIME_MS = 2500;
+/** Extended budget for explicit user-triggered generation (Generate button). */
+export const MAX_EXPLICIT_GENERATION_TIME_MS = 15000;
 export const SPECULATIVE_CACHE_TTL_SECONDS = 60;
 export const MAX_INPUT_TOKENS = 2000;
 export const MIN_CONFIDENCE_THRESHOLD = 0.3;

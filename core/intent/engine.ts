@@ -87,7 +87,8 @@ export class DefaultIntentEngine implements IntentEngine {
 
     // Boost confidence with signal count (more signals = more confident)
     // Low signal counts get penalized — saturates at 10 signals for real browsing behavior
-    const totalSignals = Object.values(aggregated.signalCounts).reduce((a, b) => a + (b ?? 0), 0);
+    const batchSignals = Object.values(aggregated.signalCounts).reduce((a, b) => a + (b ?? 0), 0);
+    const totalSignals = batchSignals + (currentIntent?.signalCount ?? 0);
     const signalBoost = Math.min(1, totalSignals / 10);
     rawConfidence = rawConfidence * (0.5 + 0.5 * signalBoost);
 
@@ -129,7 +130,7 @@ export class DefaultIntentEngine implements IntentEngine {
     }
 
     // 8. Extract topic keywords from search queries and other signals
-    const topics = extractTopicsFromSignals(this.pendingSignals, currentIntent?.topics ?? []);
+    const { topics, topicScores } = extractTopicsFromSignals(this.pendingSignals, currentIntent?.topics ?? [], currentIntent?.topicScores ?? []);
 
     return {
       sessionId,
@@ -137,6 +138,7 @@ export class DefaultIntentEngine implements IntentEngine {
       confidence,
       topicEmbedding: currentIntent?.topicEmbedding ?? [],
       topics,
+      topicScores,
       audienceMode,
       contentDepth,
       emotionalRegister,
@@ -280,48 +282,164 @@ const STOP_WORDS = new Set([
   'both', 'few', 'some', 'any', 'most', 'other', 'new', 'old', 'get',
   'want', 'here', 'there', 'me', 'my', 'i', 'you', 'your', 'we',
   'our', 'they', 'them', 'their', 'he', 'she', 'him', 'her',
+  // Generic web/page terms
+  'model', 'models', 'overview', 'features', 'specs', 'specifications',
+  'details', 'information', 'options', 'option', 'select', 'selected',
+  'available', 'include', 'includes', 'included', 'including',
+  'different', 'various', 'several', 'many', 'much',
+  'show', 'shows', 'find', 'found', 'search', 'results',
+  'best', 'top', 'great', 'good', 'like', 'make', 'made',
+  'use', 'used', 'using', 'start', 'started',
+  'way', 'ways', 'part', 'parts', 'type', 'types',
+  'smart', 'standard', 'special', 'offer', 'offers',
+  'packages', 'package', 'series', 'system', 'systems',
+  'page', 'home', 'site', 'click', 'view', 'see', 'read', 'learn',
 ]);
 
 /**
- * Extract topic keywords from raw signals (especially search_query from ChatGPT).
- * Merges with existing topics, deduplicates.
+ * Extract topic keywords from raw signals.
+ * Uses engagement-weighted scoring:
+ * - Scroll depth and dwell time on a page boost that page's topics
+ * - Recency matters — recent signals score higher
+ * - Existing topics decay to let new interests surface
  */
-function extractTopicsFromSignals(signals: Signal[], existingTopics: string[]): string[] {
-  const topicSet = new Set(existingTopics.map((t) => t.toLowerCase()));
+function extractTopicsFromSignals(
+  signals: Signal[],
+  existingTopics: string[],
+  existingScores: number[] = [],
+): { topics: string[]; topicScores: number[] } {
+  // Score map: topic → cumulative score
+  const scores = new Map<string, number>();
 
+  // Carry over existing topics with decay (0.6x — faster decay so journey evolves)
+  for (let i = 0; i < existingTopics.length; i++) {
+    const prevScore = existingScores[i] ?? 0.7;
+    scores.set(existingTopics[i].toLowerCase(), (scores.get(existingTopics[i].toLowerCase()) ?? 0) + prevScore * 0.6);
+  }
+
+  // Phase 1: Build per-page engagement scores from scroll/visibility/dwell signals
+  const pageEngagement = new Map<string, number>();
   for (const signal of signals) {
+    const pageKey = normalizePageUrl(signal.pageUrl);
+    if (!pageKey) continue;
+
+    if (signal.type === 'scroll_depth') {
+      const maxDepth = Number(signal.data.maxDepth ?? 0);
+      // Deep scroll = high engagement (0.25=low, 1.0=read the whole page)
+      pageEngagement.set(pageKey, (pageEngagement.get(pageKey) ?? 0) + maxDepth * 3.0);
+    }
+
+    if (signal.type === 'viewport_block_visibility') {
+      const durationMs = Number(signal.data.durationMs ?? 0);
+      // Long dwell on a block = high interest (2s+ required by collector)
+      pageEngagement.set(pageKey, (pageEngagement.get(pageKey) ?? 0) + Math.min(3.0, durationMs / 3000));
+    }
+
+    if (signal.type === 'hover_dwell') {
+      pageEngagement.set(pageKey, (pageEngagement.get(pageKey) ?? 0) + 0.5);
+    }
+
+    if (signal.type === 'click_target') {
+      pageEngagement.set(pageKey, (pageEngagement.get(pageKey) ?? 0) + 1.0);
+    }
+  }
+
+  // Phase 2: Score topics, weighting by page engagement
+  for (let i = 0; i < signals.length; i++) {
+    const recency = 0.5 + 0.5 * (i / Math.max(1, signals.length - 1));
+    const signal = signals[i];
+    const pageKey = normalizePageUrl(signal.pageUrl);
+    // Pages with more engagement get a multiplier (1.0x base, up to 3.0x for deep engagement)
+    const engagement = pageKey ? Math.min(3.0, 1.0 + (pageEngagement.get(pageKey) ?? 0) / 5.0) : 1.0;
+
     if (signal.type === 'search_query') {
       const query = String(signal.data.query ?? '');
-      // Extract meaningful words (3+ chars, not stop words)
-      const words = query
-        .toLowerCase()
-        .replace(/[^a-z0-9\s-]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-      for (const word of words) {
-        topicSet.add(word);
-      }
-
-      // Also extract multi-word phrases (bigrams)
-      for (let i = 0; i < words.length - 1; i++) {
-        topicSet.add(`${words[i]}-${words[i + 1]}`);
+      for (const word of extractTopicWords(query)) {
+        scores.set(word, (scores.get(word) ?? 0) + 3.0 * recency * engagement);
       }
     }
 
     if (signal.type === 'click_target') {
       const text = String(signal.data.text ?? '');
-      const context = String(signal.data.context ?? '');
-      const combined = `${text} ${context}`.toLowerCase();
-      const words = combined
-        .replace(/[^a-z0-9\s-]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
-      for (const word of words) {
-        topicSet.add(word);
+      for (const word of extractTopicWords(text)) {
+        scores.set(word, (scores.get(word) ?? 0) + 1.5 * recency * engagement);
+      }
+    }
+
+    if (signal.type === 'page_visit') {
+      const title = String(signal.data.title ?? '');
+      for (const word of extractTopicWords(title)) {
+        scores.set(word, (scores.get(word) ?? 0) + 2.0 * recency * engagement);
+      }
+      const url = String(signal.data.url ?? '');
+      for (const seg of extractUrlTopics(url)) {
+        scores.set(seg, (scores.get(seg) ?? 0) + 1.5 * recency * engagement);
+      }
+    }
+
+    if (signal.type === 'navigation') {
+      const to = String(signal.data.to ?? '');
+      for (const seg of extractUrlTopics(to)) {
+        scores.set(seg, (scores.get(seg) ?? 0) + 1.0 * recency * engagement);
       }
     }
   }
 
-  // Keep top 30 topics max
-  return [...topicSet].slice(0, 30);
+  // Sort by score descending, return top 15 with normalized scores
+  const sorted = [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+
+  const maxScore = sorted[0]?.[1] ?? 1;
+  return {
+    topics: sorted.map(([topic]) => topic),
+    topicScores: sorted.map(([, score]) => Math.round((score / maxScore) * 100) / 100),
+  };
+}
+
+/** Normalize a page URL to hostname+pathname for engagement grouping. */
+function normalizePageUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.hostname + u.pathname;
+  } catch {
+    return null;
+  }
+}
+
+/** Extract meaningful topic segments from a URL path. */
+function extractUrlTopics(url: string): string[] {
+  try {
+    const pathname = new URL(url).pathname;
+    return pathname
+      .split('/')
+      .filter((s) => s.length >= 2 && !/^\d+$/.test(s))
+      .map((s) => s.toLowerCase().replace(/[^a-z0-9-]/g, ''))
+      .filter((s) =>
+        s.length >= 2 &&
+        s.length <= 25 &&
+        !STOP_WORDS.has(s) &&
+        // Filter URL slugs ending in html/htm
+        !/html?$/.test(s) &&
+        // Filter long slugs with 3+ dashes (URL paths, not product names)
+        !(s.includes('-') && s.split('-').length > 3)
+      );
+  } catch {
+    return [];
+  }
+}
+
+/** Extract meaningful topic words from text (2+ chars, not stop words). */
+function extractTopicWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) =>
+      w.length >= 2 &&
+      w.length <= 25 &&
+      !STOP_WORDS.has(w) &&
+      !/html?$/.test(w) &&
+      !(w.includes('-') && w.split('-').length > 3)
+    );
 }

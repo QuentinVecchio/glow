@@ -323,6 +323,40 @@ export class IndexedDBStorageAdapter implements StorageInterface {
     });
   }
 
+  /** Get all atoms for a site. */
+  async getAllAtoms(siteId: string): Promise<ContentAtom[]> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(ATOMS_STORE, 'readonly');
+      const request = tx.objectStore(ATOMS_STORE).getAll();
+
+      request.onsuccess = () => {
+        const atoms = (request.result as ContentAtom[]).filter((a) => {
+          try {
+            return new URL(a.sourceUrl).hostname === siteId;
+          } catch {
+            return a.sourceUrl.includes(siteId);
+          }
+        });
+        resolve(atoms);
+      };
+
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  /** Get all templates for a site. */
+  async getAllTemplates(siteId: string): Promise<BlockTemplate[]> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(TEMPLATES_STORE, 'readonly');
+      const request = tx.objectStore(TEMPLATES_STORE).index('siteId').getAll(siteId);
+
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
   /** Get counts of stored items for a site. */
   async getIndexStats(
     siteId: string,

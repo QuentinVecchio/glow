@@ -39,6 +39,9 @@ const SKIP_TAGS = new Set([
   'script', 'style', 'link', 'meta', 'noscript', 'svg', 'iframe',
 ]);
 
+/** Patterns in id/class/role that indicate non-content elements. */
+const NON_CONTENT_PATTERNS = /chatbot|cookie|consent|modal|popup|overlay|tooltip|drawer|dialog|notification|toast|banner-cookie|gdpr|onetrust|privacy/i;
+
 const DEFAULT_OPTIONS: Required<BlockDetectorOptions> = {
   minBlockHeight: 40,
   gapThreshold: 16,
@@ -88,6 +91,10 @@ function walkForBlocks(
   const tag = el.tagName.toLowerCase();
   if (SKIP_TAGS.has(tag)) return;
 
+  // Skip <nav> elements — navigation menus are never good personalization targets.
+  // Note: we do NOT skip <header> or <footer> because many sites put hero/content inside them.
+  if (tag === 'nav') return;
+
   // Check if this element qualifies as a block boundary
   if (isBlockBoundary(el, depth, opts, doc)) {
     // Container semantic elements (main, header, footer, nav) may hold
@@ -136,6 +143,22 @@ function isBlockBoundary(
   doc: Document,
 ): boolean {
   const tag = el.tagName.toLowerCase();
+
+  // Skip non-content elements (chatbots, cookie banners, modals, etc.)
+  const elId = el.id || '';
+  const elClass = el.className || '';
+  const elIdAndClass = `${elId} ${typeof elClass === 'string' ? elClass : ''}`;
+  if (NON_CONTENT_PATTERNS.test(elIdAndClass)) return false;
+
+  // Skip elements inside navigation or non-content containers
+  if (isInsideNav(el)) return false;
+  if (isInsideNonContent(el)) return false;
+
+  // Skip elements that have layout but are collapsed (hidden).
+  // In jsdom all rects are 0,0 — allow those through.
+  const rect = getBoundingRectSafe(el);
+  const hasPartialLayout = (rect.width > 0) !== (rect.height > 0); // one dimension is 0
+  if (hasPartialLayout) return false;
 
   // Semantic elements are always block boundaries
   if (SEMANTIC_BLOCK_TAGS.has(tag)) return true;
@@ -271,10 +294,52 @@ function cssEscape(value: string): string {
   return value.replace(/([^\w-])/g, '\\$1');
 }
 
+/** Detect IDs that look dynamically generated and are likely unstable across renders. */
+function isDynamicId(id: string): boolean {
+  // Hex-suffix patterns like "container-7f45527e7b", "afe0e6d297"
+  if (/[0-9a-f]{6,}$/i.test(id)) return true;
+  // UUID-like patterns
+  if (/[0-9a-f]{8}-[0-9a-f]{4}/i.test(id)) return true;
+  // Pure numeric IDs
+  if (/^\d+$/.test(id)) return true;
+  // React/framework generated IDs like ":r0:", "rc-1-2"
+  if (/^:/.test(id) || /^rc-/.test(id)) return true;
+  return false;
+}
+
+/** Stable data attributes that frameworks/teams commonly use — prefer these over classes. */
+const STABLE_ATTRS = ['data-testid', 'data-component', 'data-section', 'data-block',
+  'data-module', 'data-id', 'data-name', 'data-page-section', 'data-content'];
+
+/** Class names that look like CSS-module hashes or framework-generated noise. */
+function isUnstableClass(cls: string): boolean {
+  // CSS-module hashes: "styles_hero__3xK2p", "css-1a2b3c", "_1fG7z"
+  if (/^_[A-Za-z0-9]{4,}$/.test(cls)) return true;
+  if (/^css-[a-z0-9]+$/i.test(cls)) return true;
+  // Hash-suffixed: "Component_abc123"
+  if (/[_-][a-f0-9]{5,}$/i.test(cls)) return true;
+  // Extremely short or single-letter classes that are likely generated
+  if (/^[a-z]{1,2}$/i.test(cls)) return true;
+  return false;
+}
+
 /** Build a CSS selector that uniquely identifies this element. */
 export function buildUniqueSelector(el: Element): string {
-  // If element has an id, use it
-  if (el.id) return `#${cssEscape(el.id)}`;
+  // If element has a stable id, use it
+  if (el.id && !isDynamicId(el.id)) return `#${cssEscape(el.id)}`;
+
+  // Check for stable data attributes on the element itself
+  for (const attr of STABLE_ATTRS) {
+    const val = el.getAttribute(attr);
+    if (val) return `[${attr}="${cssEscape(val)}"]`;
+  }
+
+  // Check for a role + aria-label combo (very stable)
+  const role = el.getAttribute('role');
+  const ariaLabel = el.getAttribute('aria-label');
+  if (role && ariaLabel) {
+    return `[role="${cssEscape(role)}"][aria-label="${cssEscape(ariaLabel)}"]`;
+  }
 
   const parts: string[] = [];
   let current: Element | null = el;
@@ -282,25 +347,37 @@ export function buildUniqueSelector(el: Element): string {
   while (current && current !== current.ownerDocument?.body) {
     let selector = current.tagName.toLowerCase();
 
-    if (current.id) {
+    if (current.id && !isDynamicId(current.id)) {
       parts.unshift(`#${cssEscape(current.id)}`);
       break;
     }
 
-    // Add class names for specificity
-    if (current.classList.length > 0) {
-      const classes = Array.from(current.classList)
-        .slice(0, 2)
-        .map((c) => `.${cssEscape(c)}`)
-        .join('');
-      selector += classes;
+    // Check stable data attributes as anchors while walking up
+    for (const attr of STABLE_ATTRS) {
+      const val = current.getAttribute(attr);
+      if (val) {
+        parts.unshift(`[${attr}="${cssEscape(val)}"]`);
+        // Use this as an anchor — stop walking up
+        return parts.join(' > ');
+      }
     }
 
-    // Add nth-child if needed for uniqueness
+    // Add stable class names for specificity (skip framework hashes)
+    if (current.classList.length > 0) {
+      const stableClasses = Array.from(current.classList)
+        .filter((c) => !isUnstableClass(c))
+        .slice(0, 2);
+      if (stableClasses.length > 0) {
+        selector += stableClasses.map((c) => `.${cssEscape(c)}`).join('');
+      }
+    }
+
+    // Add nth-of-type only as a last resort for disambiguation
     const parent = current.parentElement;
     if (parent) {
+      const tag = current.tagName;
       const siblings = Array.from(parent.children).filter(
-        (s) => s.tagName === current!.tagName,
+        (s) => s.tagName === tag,
       );
       if (siblings.length > 1) {
         const index = siblings.indexOf(current) + 1;
@@ -313,6 +390,47 @@ export function buildUniqueSelector(el: Element): string {
   }
 
   return parts.join(' > ');
+}
+
+/** Check if an element is a direct child (or near descendant) of <body> — i.e. a site-level header. */
+function isInsideBody(el: Element): boolean {
+  // Site-level <header> is typically a direct child of <body> or 1-2 levels deep.
+  let parent = el.parentElement;
+  let depth = 0;
+  while (parent && depth < 3) {
+    if (parent.tagName === 'BODY') return true;
+    parent = parent.parentElement;
+    depth++;
+  }
+  return false;
+}
+
+/** Check if an element is inside a non-content container (cookie popups, modals, etc.). */
+function isInsideNonContent(el: Element): boolean {
+  let parent = el.parentElement;
+  while (parent) {
+    if (parent.tagName.toLowerCase() === 'body') return false;
+    const parentId = parent.id || '';
+    const parentClass = parent.className || '';
+    const parentIdAndClass = `${parentId} ${typeof parentClass === 'string' ? parentClass : ''}`;
+    if (NON_CONTENT_PATTERNS.test(parentIdAndClass)) return true;
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
+/** Check if an element is inside a <nav> or navigation-like container. */
+function isInsideNav(el: Element): boolean {
+  let parent = el.parentElement;
+  while (parent) {
+    const tag = parent.tagName.toLowerCase();
+    if (tag === 'nav') return true;
+    if (tag === 'body') return false;
+    const cls = (parent.className ?? '').toLowerCase();
+    if (cls.includes('navigation') || cls.includes('navbar') || cls.includes('nav-menu')) return true;
+    parent = parent.parentElement;
+  }
+  return false;
 }
 
 function getComputedStyleSafe(

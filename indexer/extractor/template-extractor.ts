@@ -322,7 +322,32 @@ function buildSlotDefinition(slot: SlotCandidate): SlotDefinition {
       required: true,
     },
     originalContent: slot.originalContent,
+    cssSelector: buildSlotCssSelector(slot.element),
   };
+}
+
+/** Build a CSS selector for a slot element relative to its block container. */
+function buildSlotCssSelector(el: Element): string {
+  if (el.id) return `#${el.id}`;
+
+  const tag = el.tagName.toLowerCase();
+
+  // For common slot elements, use class-based selectors when available
+  if (el.classList.length > 0) {
+    const classSelector = `${tag}.${Array.from(el.classList).slice(0, 2).join('.')}`;
+    return classSelector;
+  }
+
+  // Fall back to tag + nth-of-type
+  const parent = el.parentElement;
+  if (parent) {
+    const siblings = Array.from(parent.children).filter(c => c.tagName === el.tagName);
+    if (siblings.length === 1) return tag;
+    const index = siblings.indexOf(el) + 1;
+    return `${tag}:nth-of-type(${index})`;
+  }
+
+  return tag;
 }
 
 /** Infer block position from its vertical location on the page. */

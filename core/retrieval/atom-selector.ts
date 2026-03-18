@@ -80,7 +80,6 @@ export class DefaultAtomSelector implements AtomSelector {
       const atomTopics = atom.metadata.topics.map((t) => t.toLowerCase());
       let matches = 0;
       for (const at of atomTopics) {
-        // Exact match or substring match against intent topics
         for (const it of intentTopics) {
           if (at === it || at.includes(it) || it.includes(at)) {
             matches++;
@@ -89,9 +88,20 @@ export class DefaultAtomSelector implements AtomSelector {
         }
       }
       if (matches > 0) {
-        // Strong boost proportional to topic overlap
-        const topicBoost = Math.min(1, matches / atomTopics.length);
-        score += topicBoost * 0.5;
+        // Heavy boost — topic-matching atoms should dominate the selection
+        const topicBoost = Math.min(1, matches / Math.min(atomTopics.length, 3));
+        score += topicBoost * 1.5;
+      }
+    }
+
+    // Also check if the atom's source URL path contains intent topics
+    if (intent.topics.length > 0) {
+      const sourcePath = atom.sourceUrl.toLowerCase();
+      for (const topic of intent.topics) {
+        if (topic.length >= 2 && sourcePath.includes(topic.toLowerCase())) {
+          score += 0.5;
+          break;
+        }
       }
     }
 

@@ -4,7 +4,8 @@ import path from 'path';
 import { cpSync } from 'fs';
 
 const alias = {
-  '@glow/core': path.resolve(__dirname, '../core'),
+  '@glow/core': path.resolve(__dirname, '../core/index.ts'),
+  '@glow/indexer': path.resolve(__dirname, '../indexer/index.ts'),
 };
 
 const dist = path.resolve(__dirname, '../dist/extension');

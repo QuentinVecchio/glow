@@ -78,6 +78,15 @@ export interface GetApiKeyMessage {
   type: 'GET_API_KEY';
 }
 
+export interface SetServerHostMessage {
+  type: 'SET_SERVER_HOST';
+  serverHost: string;
+}
+
+export interface GetServerHostMessage {
+  type: 'GET_SERVER_HOST';
+}
+
 export interface GetIndexStatusMessage {
   type: 'GET_INDEX_STATUS';
   siteId: string;
@@ -86,6 +95,29 @@ export interface GetIndexStatusMessage {
 export interface ImportIndexMessage {
   type: 'IMPORT_INDEX';
   index: ContentIndex;
+}
+
+export interface LiveIndexMessage {
+  type: 'LIVE_INDEX';
+  siteId: string;
+  pageUrl: string;
+  atoms: import('@glow/core').ContentAtom[];
+  templates: import('@glow/core').BlockTemplate[];
+  brandProfile: import('@glow/core').BrandProfile;
+}
+
+export interface IndexUpdatedMessage {
+  type: 'INDEX_UPDATED';
+  atomCount: number;
+  templateCount: number;
+  siteId: string;
+  pageUrl: string;
+  source: 'live' | 'import';
+}
+
+export interface ExportIndexMessage {
+  type: 'EXPORT_INDEX';
+  siteId: string;
 }
 
 export interface GenerateMessage {
@@ -99,7 +131,58 @@ export interface ClearAllMessage {
   tabId?: number;
 }
 
+export interface ClearIndexMessage {
+  type: 'CLEAR_INDEX';
+}
+
+export interface FocusBlockMessage {
+  type: 'FOCUS_BLOCK';
+  selector: string;
+  tabId?: number;
+}
+
 export type GenerationSource = 'signals' | 'chatgpt';
+
+/** Detailed generation report sent to the panel after Generate completes. */
+export interface GenerationReportMessage {
+  type: 'GENERATION_REPORT';
+  report: GenerationReport;
+}
+
+export interface GenerationReport {
+  source: GenerationSource;
+  timestamp: number;
+  intent: {
+    archetype: string;
+    confidence: number;
+    topics: string[];
+    signalCount: number;
+    contentDepth: string;
+    audienceMode: string;
+    emotionalRegister: string;
+  };
+  content: {
+    totalAtoms: number;
+    currentPageAtoms: number;
+    totalTemplates: number;
+    currentPageTemplates: number;
+  };
+  templateResults: {
+    templateId: string;
+    selector: string;
+    position: string;
+    slotCount: number;
+    status: 'generated' | 'skipped' | 'failed';
+    reason?: string;
+    prompt?: { system: string; user: string; estimatedTokens: number };
+    response?: string;
+    slotValues?: Record<string, string>;
+    generationTimeMs?: number;
+    model?: string;
+  }[];
+  totalTimeMs: number;
+  blocksGenerated: number;
+}
 
 export interface IndexStatusResponse {
   indexed: boolean;
@@ -125,10 +208,18 @@ export type ExtensionMessage =
   | BlockGeneratedMessage
   | SetApiKeyMessage
   | GetApiKeyMessage
+  | SetServerHostMessage
+  | GetServerHostMessage
   | GetIndexStatusMessage
   | ImportIndexMessage
   | GenerateMessage
-  | ClearAllMessage;
+  | ClearAllMessage
+  | ClearIndexMessage
+  | FocusBlockMessage
+  | LiveIndexMessage
+  | IndexUpdatedMessage
+  | ExportIndexMessage
+  | GenerationReportMessage;
 
 /** Icon state for the extension action badge. */
 export type IconState = 'inactive' | 'indexing' | 'active' | 'generating';

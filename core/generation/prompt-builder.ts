@@ -100,7 +100,6 @@ export class DefaultPromptBuilder implements PromptBuilder {
       '',
       `Brand: ${brandBrief}`,
       guardrails.length > 0 ? `\nConstraints:\n${guardrails.join('\n')}` : '',
-      '\nDo not invent facts not present in the source atoms.',
     ]
       .filter(Boolean)
       .join('\n');
@@ -117,14 +116,23 @@ export class DefaultPromptBuilder implements PromptBuilder {
     const slotSection = formatSlots(slots);
 
     switch (task) {
-      case 'content_fill':
+      case 'content_fill': {
+        const sparseContent = atoms.length < 5;
+        const groundingRule = sparseContent
+          ? 'Use the source content as inspiration and stay consistent with the brand voice. You may expand on the themes present in the source atoms.'
+          : 'Use facts from the provided source atoms only. Do not invent facts not present in them.';
         return [
           `## User Intent\n${intentDesc}`,
-          `\n## Source Content\n${atomSection}`,
-          `\n## Slots to Fill\n${slotSection}`,
-          '\nFill each slot using the source content, adapted for the user intent.',
-          'Respond with JSON: {"slotName": "value", ...}',
-        ].join('\n');
+          `\n## Source Content (from the website)\n${atomSection}`,
+          `\n## Slots to Personalize\n${slotSection}`,
+          '\nYour task: REPLACE the current slot content with personalized content that speaks directly to the user\'s interests.',
+          groundingRule,
+          buildTopicGuidance(intent),
+          'Do NOT just paraphrase the original — make meaningful changes that reflect the user\'s browsing journey.',
+          'You MUST provide a value for every slot listed above.',
+          'RESPOND WITH ONLY A JSON OBJECT. No explanation. Example format: {"headline": "...", "body": "..."}',
+        ].filter(Boolean).join('\n');
+      }
 
       case 'layout_adapt':
         return [
@@ -168,7 +176,7 @@ export class DefaultPromptBuilder implements PromptBuilder {
 
 const TASK_SYSTEM_INSTRUCTIONS: Record<GenerationTask, string> = {
   content_fill:
-    'You are a content personalization engine. Fill template slots using provided content atoms, adapted for the user\'s intent and the brand voice. Output valid JSON with slot names as keys.',
+    'You are a content personalization engine. Fill template slots with personalized content based on the user\'s browsing interests. If user topics are provided, the content MUST prominently feature those topics. Use facts from the provided source atoms only.\n\nIMPORTANT: Keep your reasoning VERY brief (under 200 words). Then output the final JSON object. The last thing in your response MUST be the JSON object with all slot values.',
   layout_adapt:
     'You are a layout-aware HTML generator. Produce modified HTML blocks that serve the user\'s intent while maintaining visual consistency. Use inline styles only — no external stylesheets.',
   atom_select:
@@ -190,7 +198,12 @@ function describeIntent(intent: IntentVector): string {
     `Signals processed: ${intent.signalCount}`,
   ];
   if (intent.topics.length > 0) {
-    lines.push(`User interests: ${intent.topics.slice(0, 15).join(', ')}`);
+    const scores = intent.topicScores ?? [];
+    const weighted = intent.topics.slice(0, 15).map((t, i) => {
+      const pct = Math.round((scores[i] ?? 0.5) * 100);
+      return `${t} (${pct}%)`;
+    });
+    lines.push(`User interests ranked by engagement (MUST be reflected in generated content, prioritize higher-ranked topics): ${weighted.join(', ')}`);
   }
   return lines.join('\n');
 }
@@ -204,14 +217,38 @@ function formatAtoms(atoms: ContentAtom[]): string {
     .join('\n');
 }
 
+/** Build dynamic topic guidance from actual user topics. */
+function buildTopicGuidance(intent: IntentVector): string {
+  if (intent.topics.length === 0) return '';
+
+  // Filter out URL-like junk from topics before using in the prompt
+  const cleanTopics = intent.topics.filter((t) =>
+    !t.includes('-') && !/html?$/i.test(t) && t.length >= 3 && t.length <= 25
+  );
+  const topTopics = (cleanTopics.length > 0 ? cleanTopics : intent.topics).slice(0, 10).join(', ');
+
+  // Pick the most specific clean topic (longest single word, not a slug)
+  const specific = cleanTopics
+    .sort((a, b) => b.length - a.length)[0] ?? intent.topics[0];
+
+  return `The user has been browsing pages related to: ${topTopics}. ` +
+    `Every slot MUST be rewritten to highlight these topics — especially "${specific}". ` +
+    `Generic content should become specific: reference "${specific}" by name where relevant. ` +
+    `If a slot currently has generic text, replace it with content focused on "${specific}".`;
+}
+
 function formatSlots(slots: SlotDefinition[]): string {
   return slots
     .map(
       (s) => {
         let desc = `- ${s.name} (${s.type}): ${s.constraints.required ? 'required' : 'optional'}, ` +
           `${s.constraints.minLength ?? 0}-${s.constraints.maxLength ?? '∞'} chars`;
+        if (s.originalContent) {
+          const preview = s.originalContent.replace(/\s+/g, ' ').trim().slice(0, 120);
+          desc += `\n  Current content: "${preview}"`;
+        }
         if (s.type === 'image') {
-          desc += `. Value must be an image URL from the source atoms.`;
+          desc += `\n  Value must be an image URL from the source atoms.`;
         }
         return desc;
       },

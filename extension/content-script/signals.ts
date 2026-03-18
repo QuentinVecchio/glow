@@ -61,23 +61,26 @@ export class SignalCollector {
   // -------------------------------------------------------------------------
 
   private attachScrollListener(): void {
-    let lastEmit = 0;
     let maxDepth = 0;
+    let lastMilestone = 0;
+    // Only emit at 25% milestones instead of every throttle tick
+    const MILESTONE_STEP = 0.25;
 
     const handler = () => {
-      const now = Date.now();
-      if (now - lastEmit < SCROLL_THROTTLE_MS) return;
-      lastEmit = now;
-
       const depth =
         window.scrollY / (document.body.scrollHeight - window.innerHeight);
       const clampedDepth = Math.min(1, Math.max(0, depth));
       maxDepth = Math.max(maxDepth, clampedDepth);
 
-      this.emit('scroll_depth', {
-        depth: Math.round(clampedDepth * 100) / 100,
-        maxDepth: Math.round(maxDepth * 100) / 100,
-      });
+      // Emit only when crossing the next 25% milestone
+      const milestone = Math.floor(maxDepth / MILESTONE_STEP) * MILESTONE_STEP;
+      if (milestone > lastMilestone) {
+        lastMilestone = milestone;
+        this.emit('scroll_depth', {
+          depth: Math.round(clampedDepth * 100) / 100,
+          maxDepth: Math.round(maxDepth * 100) / 100,
+        });
+      }
     };
 
     window.addEventListener('scroll', handler, { passive: true });
@@ -90,12 +93,21 @@ export class SignalCollector {
   // Click tracking
   // -------------------------------------------------------------------------
 
+  private lastClickSelector = '';
+  private lastClickTime = 0;
+
   private attachClickListener(): void {
     const handler = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (!target) return;
 
       const selector = buildSelector(target);
+      const now = Date.now();
+      // Deduplicate rapid clicks on the same element (within 2s)
+      if (selector === this.lastClickSelector && now - this.lastClickTime < 2000) return;
+      this.lastClickSelector = selector;
+      this.lastClickTime = now;
+
       const text = (target.textContent ?? '').trim().slice(0, 100);
       const href = target.closest('a')?.href;
       const semanticParent = findSemanticParent(target);
@@ -118,15 +130,21 @@ export class SignalCollector {
   // Hover/dwell tracking (500ms threshold)
   // -------------------------------------------------------------------------
 
+  private emittedHovers = new Set<string>();
+
   private attachHoverListener(): void {
     const handleMouseEnter = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (!target || !target.tagName || !isContentBlock(target)) return;
 
       const selector = buildSelector(target);
+      // Only emit once per unique block
+      if (this.emittedHovers.has(selector)) return;
+
       this.hoverTimers.set(
         selector,
         window.setTimeout(() => {
+          this.emittedHovers.add(selector);
           this.emit('hover_dwell', {
             selector,
             dwellMs: HOVER_DWELL_THRESHOLD_MS,
@@ -172,25 +190,27 @@ export class SignalCollector {
 
   private attachVisibilityObserver(): void {
     const visibilityTimers = new Map<Element, number>();
+    const emittedBlocks = new Set<string>(); // only emit once per block
 
     this.intersectionObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const el = entry.target;
           if (entry.isIntersecting) {
-            const startTime = Date.now();
-            visibilityTimers.set(el, startTime);
+            if (!visibilityTimers.has(el)) {
+              visibilityTimers.set(el, Date.now());
+            }
           } else {
             const startTime = visibilityTimers.get(el);
             if (startTime) {
               const durationMs = Date.now() - startTime;
-              if (durationMs > 1000) {
-                // Only report meaningful visibility
+              const selector = buildSelector(el as HTMLElement);
+              // Only report once per block, and only if dwelt > 2s
+              if (durationMs > 2000 && !emittedBlocks.has(selector)) {
+                emittedBlocks.add(selector);
                 this.emit('viewport_block_visibility', {
-                  blockSelector: buildSelector(el as HTMLElement),
-                  visiblePercent: Math.round(
-                    entry.intersectionRatio * 100,
-                  ),
+                  blockSelector: selector,
+                  visiblePercent: 100,
                   durationMs,
                 });
               }
@@ -199,7 +219,7 @@ export class SignalCollector {
           }
         }
       },
-      { threshold: [0, 0.25, 0.5, 0.75, 1.0] },
+      { threshold: [0, 0.5] },
     );
 
     // Observe major content blocks

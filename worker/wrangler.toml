@@ -1,7 +1,7 @@
 # worker/wrangler.toml — Cloudflare Worker configuration
 # CC-4.1.7: KV namespaces, R2, Vectorize, Durable Object, Workers AI, secrets
 
-name = "glow-worker"
+name = "quentin-glow-worker"
 main = "index.ts"
 compatibility_date = "2024-12-01"
 compatibility_flags = ["nodejs_compat"]
@@ -19,23 +19,21 @@ new_classes = ["UserSession"]
 # KV Namespaces
 [[kv_namespaces]]
 binding = "BLOCKS_KV"
-id = "PLACEHOLDER_BLOCKS_KV_ID"
-preview_id = "PLACEHOLDER_BLOCKS_KV_PREVIEW_ID"
+id = "218727ae3603427998b0691dee3567f0"
 
 [[kv_namespaces]]
 binding = "CACHE_KV"
-id = "PLACEHOLDER_CACHE_KV_ID"
-preview_id = "PLACEHOLDER_CACHE_KV_PREVIEW_ID"
+id = "938707d19d104447a157ace7bb5ff06d"
 
 # R2 Bucket
 [[r2_buckets]]
 binding = "CONTENT_R2"
-bucket_name = "glow-content"
+bucket_name = "quentin-glow-content"
 
 # Vectorize Index
 [[vectorize]]
 binding = "CONTENT_VECTORIZE"
-index_name = "glow-atoms"
+index_name = "quentin-glow-atoms"
 
 # Workers AI
 [ai]

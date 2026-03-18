@@ -7,6 +7,8 @@ import { renderIntentMeter } from './components/intent-meter.js';
 import { appendSignalEntry } from './components/signal-log.js';
 import { renderBlockList, type BlockEntry } from './components/block-map.js';
 import { renderTimingBreakdown } from './components/timing-breakdown.js';
+import { renderContentByPage } from './components/content-viewer.js';
+import { renderGenerationReport } from './components/generation-report.js';
 
 // ---------------------------------------------------------------------------
 // State
@@ -23,14 +25,17 @@ const generatedBlocks: BlockEntry[] = [];
 // ---------------------------------------------------------------------------
 
 const statusBadge = document.getElementById('status-badge')!;
-const apiKeyInput = document.getElementById('api-key-input') as HTMLInputElement;
-const saveKeyBtn = document.getElementById('save-key-btn')!;
+const settingsApiKey = document.getElementById('settings-api-key') as HTMLInputElement;
+const settingsServerHost = document.getElementById('settings-server-host') as HTMLInputElement;
+const settingsSaveBtn = document.getElementById('settings-save-btn')!;
+const settingsStatus = document.getElementById('settings-status')!;
 const intentContent = document.getElementById('intent-content')!;
 const signalLog = document.getElementById('signal-log')!;
 const blockList = document.getElementById('block-list')!;
 const timingContent = document.getElementById('timing-content')!;
 const importBtn = document.getElementById('import-btn')!;
 const importFile = document.getElementById('import-file') as HTMLInputElement;
+const exportBtn = document.getElementById('export-btn') as HTMLButtonElement;
 const importStatus = document.getElementById('import-status')!;
 const indexContent = document.getElementById('index-content')!;
 const generateSignalsBtn = document.getElementById('generate-signals-btn') as HTMLButtonElement;
@@ -39,39 +44,86 @@ const signalCountLabel = document.getElementById('signal-count-label')!;
 const chatgptCountLabel = document.getElementById('chatgpt-count-label')!;
 const generateStatus = document.getElementById('generate-status')!;
 const clearBtn = document.getElementById('clear-btn')!;
+const contentPagesContainer = document.getElementById('content-pages')!;
+const contentRefreshBtn = document.getElementById('content-refresh-btn')!;
+const reportSection = document.getElementById('report-section')!;
+const reportContent = document.getElementById('report-content')!;
 
 // ---------------------------------------------------------------------------
-// API Key management
+// Tab navigation
 // ---------------------------------------------------------------------------
 
-// Load existing key
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = (btn as HTMLElement).dataset.tab!;
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(`tab-${tab}`)!.classList.add('active');
+
+    // Auto-load content when switching to the Content tab
+    if (tab === 'content') {
+      loadContentIndex();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Settings management
+// ---------------------------------------------------------------------------
+
+// Load existing settings
 chrome.runtime.sendMessage({ type: 'GET_API_KEY' }, (response) => {
   if (response?.apiKey) {
-    apiKeyInput.value = '••••••••';
-    apiKeyInput.placeholder = 'Key saved';
+    settingsApiKey.value = '••••••••';
+    settingsApiKey.placeholder = 'Key saved';
     updateStatus('active');
   } else {
-    // Built-in key is available — show as pre-configured
-    apiKeyInput.value = '••••••••';
-    apiKeyInput.placeholder = 'Built-in key active';
+    settingsApiKey.placeholder = 'Built-in key active';
     updateStatus('active');
   }
 });
 
-saveKeyBtn.addEventListener('click', () => {
-  const key = apiKeyInput.value.trim();
-  if (!key || key === '••••••••') return;
-
-  chrome.runtime.sendMessage(
-    { type: 'SET_API_KEY', apiKey: key },
-    (response) => {
-      if (response?.success) {
-        apiKeyInput.value = '••••••••';
-        updateStatus('active');
-      }
-    },
-  );
+chrome.runtime.sendMessage({ type: 'GET_SERVER_HOST' }, (response) => {
+  if (response?.serverHost) {
+    settingsServerHost.value = response.serverHost;
+  }
 });
+
+settingsSaveBtn.addEventListener('click', () => {
+  let saved = 0;
+  let total = 0;
+
+  const key = settingsApiKey.value.trim();
+  if (key && key !== '••••••••') {
+    total++;
+    chrome.runtime.sendMessage({ type: 'SET_API_KEY', apiKey: key }, (response) => {
+      if (response?.success) {
+        settingsApiKey.value = '••••••••';
+        saved++;
+        if (saved === total) showSettingsSaved();
+      }
+    });
+  }
+
+  const host = settingsServerHost.value.trim();
+  if (host) {
+    total++;
+    chrome.runtime.sendMessage({ type: 'SET_SERVER_HOST', serverHost: host }, (response) => {
+      if (response?.success) {
+        saved++;
+        if (saved === total) showSettingsSaved();
+      }
+    });
+  }
+
+  if (total === 0) showSettingsSaved();
+});
+
+function showSettingsSaved(): void {
+  settingsStatus.textContent = 'Saved';
+  setTimeout(() => { settingsStatus.textContent = ''; }, 2000);
+}
 
 // ---------------------------------------------------------------------------
 // Background connection
@@ -98,6 +150,11 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         appendSignalEntry(signalLog, message.signal);
         break;
 
+      case 'INDEX_UPDATED':
+        updateIndexDisplay(message.atomCount, message.templateCount, message.source, message.pageUrl);
+        exportBtn.disabled = false;
+        break;
+
       case 'BLOCK_GENERATED':
         generatedBlocks.push({
           block: message.block,
@@ -118,6 +175,11 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         }
         updateStatus('generating');
         setTimeout(() => updateStatus('active'), 1000);
+        break;
+
+      case 'GENERATION_REPORT':
+        reportSection.style.display = 'block';
+        renderGenerationReport(reportContent, message.report);
         break;
     }
   });
@@ -147,13 +209,8 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
         { type: 'GET_INDEX_STATUS', siteId },
         (response) => {
           if (response?.indexed) {
-            indexContent.innerHTML = `
-              <div style="font-size: 12px;">
-                <div><strong>${response.atomCount}</strong> atoms</div>
-                <div><strong>${response.templateCount}</strong> templates</div>
-                <div style="color: var(--glow-green);">Indexed</div>
-              </div>
-            `;
+            updateIndexDisplay(response.atomCount, response.templateCount, 'cached', currentTab.url);
+            exportBtn.disabled = false;
           }
         },
       );
@@ -258,13 +315,8 @@ importFile.addEventListener('change', async () => {
         importBtn.removeAttribute('disabled');
         if (response?.success) {
           importStatus.textContent = `${response.atomCount} atoms, ${response.templateCount} templates`;
-          indexContent.innerHTML = `
-            <div style="font-size: 12px;">
-              <div><strong>${response.atomCount}</strong> atoms</div>
-              <div><strong>${response.templateCount}</strong> templates</div>
-              <div style="color: var(--glow-green);">Indexed</div>
-            </div>
-          `;
+          updateIndexDisplay(response.atomCount, response.templateCount, 'import');
+          exportBtn.disabled = false;
         } else {
           importStatus.textContent = `Error: ${response?.error ?? 'unknown'}`;
         }
@@ -280,8 +332,65 @@ importFile.addEventListener('change', async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Status management
+// Index display helper
 // ---------------------------------------------------------------------------
+
+function updateIndexDisplay(atomCount: number, templateCount: number, source: string, pageUrl?: string): void {
+  let pagePath = '';
+  if (pageUrl) {
+    try { pagePath = new URL(pageUrl).pathname; } catch { pagePath = pageUrl; }
+  }
+  const pageLabel = pagePath
+    ? `<div style="color: var(--glow-muted); font-size: 11px; margin-bottom: 4px; word-break: break-all;">${escHtml(pagePath)}</div>`
+    : '';
+  indexContent.innerHTML = `
+    <div style="font-size: 12px;">
+      ${pageLabel}
+      <div><strong>${atomCount}</strong> atoms &middot; <strong>${templateCount}</strong> templates</div>
+      <div style="color: var(--glow-green); margin-top: 2px;">Indexed (${source})</div>
+    </div>
+  `;
+}
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// ---------------------------------------------------------------------------
+// Index export
+// ---------------------------------------------------------------------------
+
+exportBtn.addEventListener('click', () => {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const url = tabs[0]?.url;
+    if (!url) return;
+
+    let siteId: string;
+    try {
+      siteId = new URL(url).hostname;
+    } catch { return; }
+
+    exportBtn.disabled = true;
+    importStatus.textContent = 'Exporting...';
+
+    chrome.runtime.sendMessage({ type: 'EXPORT_INDEX', siteId }, (response) => {
+      exportBtn.disabled = false;
+      if (!response || !response.atoms) {
+        importStatus.textContent = 'Export failed';
+        return;
+      }
+
+      const blob = new Blob([JSON.stringify(response, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `glow-index-${siteId}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      importStatus.textContent = 'Exported';
+      setTimeout(() => { importStatus.textContent = ''; }, 2000);
+    });
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Generate buttons
@@ -306,6 +415,13 @@ function triggerGenerate(source: GenerationSource): void {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tabId = tabs[0]?.id;
     if (!tabId) return;
+
+    // Clear previous generation results
+    generatedBlocks.length = 0;
+    blockList.innerHTML = '<div class="empty-state">Generating...</div>';
+    timingContent.innerHTML = '<div class="empty-state">Generating...</div>';
+    reportSection.style.display = 'none';
+    reportContent.innerHTML = '';
 
     generateStatus.textContent = `Generating from ${source}...`;
     generateSignalsBtn.disabled = true;
@@ -333,31 +449,70 @@ generateChatgptBtn.addEventListener('click', () => triggerGenerate('chatgpt'));
 // Clear all
 // ---------------------------------------------------------------------------
 
+function resetPanelUI(): void {
+  currentIntent = null;
+  signalCount = 0;
+  chatgptReady = false;
+  chatgptSignalCount = 0;
+  generatedBlocks.length = 0;
+
+  intentContent.innerHTML = '<div class="empty-state">Waiting for signals...</div>';
+  signalLog.innerHTML = '<div class="empty-state">No signals yet</div>';
+  blockList.innerHTML = '<div class="empty-state">No blocks generated</div>';
+  timingContent.innerHTML = '<div class="empty-state">No timing data</div>';
+  generateStatus.textContent = '';
+  chatgptStatus.textContent = '';
+  importStatus.textContent = '';
+  reportSection.style.display = 'none';
+  reportContent.innerHTML = '';
+  contentPagesContainer.innerHTML = '<div class="empty-state">No content indexed</div>';
+  updateGenerateButtons();
+  updateStatus('inactive');
+}
+
 clearBtn.addEventListener('click', () => {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tabId = tabs[0]?.id;
     if (!tabId) return;
 
     chrome.runtime.sendMessage({ type: 'CLEAR_ALL', tabId }, () => {
-      // Reset local panel state
-      currentIntent = null;
-      signalCount = 0;
-      chatgptReady = false;
-      chatgptSignalCount = 0;
-      generatedBlocks.length = 0;
-
-      // Reset UI
-      intentContent.innerHTML = '<div class="empty-state">Waiting for signals...</div>';
-      signalLog.innerHTML = '<div class="empty-state">No signals yet</div>';
-      blockList.innerHTML = '<div class="empty-state">No blocks generated</div>';
-      timingContent.innerHTML = '<div class="empty-state">No timing data</div>';
-      generateStatus.textContent = '';
-      chatgptStatus.textContent = '';
-      updateGenerateButtons();
-      updateStatus('inactive');
+      chrome.runtime.sendMessage({ type: 'CLEAR_INDEX' }, () => {
+        resetPanelUI();
+        indexContent.innerHTML = '<div class="empty-state">Re-indexing...</div>';
+        exportBtn.disabled = true;
+        chrome.tabs.sendMessage(tabId, { type: 'REINDEX' });
+      });
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Content index viewer
+// ---------------------------------------------------------------------------
+
+function loadContentIndex(): void {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const url = tabs[0]?.url;
+    if (!url) return;
+
+    let siteId: string;
+    try {
+      siteId = new URL(url).hostname;
+    } catch { return; }
+
+    contentPagesContainer.innerHTML = '<div class="empty-state">Loading...</div>';
+
+    chrome.runtime.sendMessage({ type: 'EXPORT_INDEX', siteId }, (response) => {
+      if (!response || !response.atoms) {
+        contentPagesContainer.innerHTML = '<div class="empty-state">No index data</div>';
+        return;
+      }
+      renderContentByPage(contentPagesContainer, response.atoms, response.templates ?? []);
+    });
+  });
+}
+
+contentRefreshBtn.addEventListener('click', loadContentIndex);
 
 // ---------------------------------------------------------------------------
 // Status management

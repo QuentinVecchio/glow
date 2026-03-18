@@ -3,9 +3,13 @@ import path from 'path';
 
 // Separate build for the content script — must be IIFE (no ES module imports)
 export default defineConfig({
+  define: {
+    __BUILD_TIMESTAMP__: JSON.stringify(new Date().toISOString()),
+  },
   resolve: {
     alias: {
-      '@glow/core': path.resolve(__dirname, '../core'),
+      '@glow/core': path.resolve(__dirname, '../core/index.ts'),
+      '@glow/indexer': path.resolve(__dirname, '../indexer/index.ts'),
     },
   },
   build: {

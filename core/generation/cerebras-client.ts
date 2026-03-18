@@ -125,9 +125,16 @@ export class DefaultCerebrasClient implements CerebrasClient {
       const data = (await response.json()) as ChatCompletionResponse;
       const latencyMs = Date.now() - startTime;
 
-      // Some models (e.g., gpt-oss-120b) return output in `reasoning` instead of `content`
+      // Reasoning models may return chain-of-thought in `reasoning` and the actual
+      // answer in `content`. Prefer `content`; only fall back to `reasoning` if empty,
+      // and in that case try to extract just the JSON from the reasoning.
       const msg = data.choices?.[0]?.message;
-      const content = msg?.content || msg?.reasoning || '';
+      let content = msg?.content ?? '';
+      if (!content.trim() && msg?.reasoning) {
+        // Extract the last JSON object from reasoning — it's usually the final answer
+        const jsonMatches = msg.reasoning.match(/\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g);
+        content = jsonMatches ? jsonMatches[jsonMatches.length - 1] : msg.reasoning;
+      }
 
       return {
         content,
