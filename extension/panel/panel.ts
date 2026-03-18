@@ -7,7 +7,7 @@ import { renderIntentMeter } from './components/intent-meter.js';
 import { appendSignalEntry } from './components/signal-log.js';
 import { renderBlockList, type BlockEntry } from './components/block-map.js';
 import { renderTimingBreakdown } from './components/timing-breakdown.js';
-import { renderContentByPage } from './components/content-viewer.js';
+import { renderContentByPage, type LlmPromptEntry, type ContentViewerOptions } from './components/content-viewer.js';
 import { renderGenerationReport } from './components/generation-report.js';
 
 // ---------------------------------------------------------------------------
@@ -19,6 +19,7 @@ let signalCount = 0;
 let chatgptReady = false;
 let chatgptSignalCount = 0;
 const generatedBlocks: BlockEntry[] = [];
+let llmPrompts: LlmPromptEntry[] = [];
 
 // ---------------------------------------------------------------------------
 // DOM references
@@ -48,6 +49,10 @@ const contentPagesContainer = document.getElementById('content-pages')!;
 const contentRefreshBtn = document.getElementById('content-refresh-btn')!;
 const reportSection = document.getElementById('report-section')!;
 const reportContent = document.getElementById('report-content')!;
+const llmImportBtn = document.getElementById('llm-import-btn')!;
+const llmImportFile = document.getElementById('llm-import-file') as HTMLInputElement;
+const llmImportStatus = document.getElementById('llm-import-status')!;
+const contentSearch = document.getElementById('content-search') as HTMLInputElement;
 
 // ---------------------------------------------------------------------------
 // Tab navigation
@@ -283,6 +288,114 @@ chatgptFile.addEventListener('change', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// LLM Prompt CSV import
+// ---------------------------------------------------------------------------
+
+llmImportBtn.addEventListener('click', () => {
+  llmImportFile.click();
+});
+
+llmImportFile.addEventListener('change', async () => {
+  const file = llmImportFile.files?.[0];
+  if (!file) return;
+
+  llmImportStatus.textContent = 'Reading...';
+  llmImportBtn.setAttribute('disabled', 'true');
+
+  try {
+    const text = await file.text();
+    const parsed = parseCsv(text);
+
+    if (parsed.length === 0) {
+      llmImportStatus.textContent = 'No valid rows found (need url, prompt columns)';
+      llmImportBtn.removeAttribute('disabled');
+      return;
+    }
+
+    llmPrompts = parsed;
+    llmImportStatus.textContent = `${parsed.length} prompts loaded — see Content tab`;
+    llmImportBtn.removeAttribute('disabled');
+  } catch (err) {
+    llmImportStatus.textContent = `Parse error: ${err}`;
+    llmImportBtn.removeAttribute('disabled');
+  }
+
+  llmImportFile.value = '';
+});
+
+/** Parse a CSV string into LlmPromptEntry[]. Handles quoted fields. */
+function parseCsv(text: string): LlmPromptEntry[] {
+  const lines = text.split(/\r?\n/);
+  if (lines.length < 2) return [];
+
+  // Parse header to find column indices
+  const headerFields = parseCsvLine(lines[0]);
+  const headers = headerFields.map((h) => h.trim().toLowerCase());
+
+  const urlIdx = headers.indexOf('url');
+  const promptIdx = headers.indexOf('prompt');
+  const topicIdx = headers.indexOf('topic');
+  const categoryIdx = headers.indexOf('category');
+
+  if (urlIdx === -1 || promptIdx === -1) return [];
+
+  const entries: LlmPromptEntry[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    const fields = parseCsvLine(line);
+    const url = (fields[urlIdx] ?? '').trim();
+    const prompt = (fields[promptIdx] ?? '').trim();
+
+    if (!url || !prompt) continue;
+
+    entries.push({
+      url,
+      prompt,
+      topic: topicIdx >= 0 ? (fields[topicIdx] ?? '').trim() : '',
+      category: categoryIdx >= 0 ? (fields[categoryIdx] ?? '').trim() : '',
+    });
+  }
+
+  return entries;
+}
+
+/** Parse a single CSV line, handling quoted fields with commas inside. */
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < line.length && line[i + 1] === '"') {
+          current += '"';
+          i++; // skip escaped quote
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        fields.push(current);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+// ---------------------------------------------------------------------------
 // Index import
 // ---------------------------------------------------------------------------
 
@@ -455,6 +568,7 @@ function resetPanelUI(): void {
   chatgptReady = false;
   chatgptSignalCount = 0;
   generatedBlocks.length = 0;
+  llmPrompts = [];
 
   intentContent.innerHTML = '<div class="empty-state">Waiting for signals...</div>';
   signalLog.innerHTML = '<div class="empty-state">No signals yet</div>';
@@ -463,6 +577,7 @@ function resetPanelUI(): void {
   generateStatus.textContent = '';
   chatgptStatus.textContent = '';
   importStatus.textContent = '';
+  llmImportStatus.textContent = '';
   reportSection.style.display = 'none';
   reportContent.innerHTML = '';
   contentPagesContainer.innerHTML = '<div class="empty-state">No content indexed</div>';
@@ -490,6 +605,11 @@ clearBtn.addEventListener('click', () => {
 // Content index viewer
 // ---------------------------------------------------------------------------
 
+/** Cached index data for re-rendering on search without re-fetching. */
+let cachedIndexAtoms: import('@glow/core').ContentAtom[] = [];
+let cachedIndexTemplates: import('@glow/core').BlockTemplate[] = [];
+let cachedActiveUrl = '';
+
 function loadContentIndex(): void {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const url = tabs[0]?.url;
@@ -500,19 +620,48 @@ function loadContentIndex(): void {
       siteId = new URL(url).hostname;
     } catch { return; }
 
+    cachedActiveUrl = url;
     contentPagesContainer.innerHTML = '<div class="empty-state">Loading...</div>';
 
     chrome.runtime.sendMessage({ type: 'EXPORT_INDEX', siteId }, (response) => {
-      if (!response || !response.atoms) {
+      cachedIndexAtoms = response?.atoms ?? [];
+      cachedIndexTemplates = response?.templates ?? [];
+
+      if (cachedIndexAtoms.length === 0 && cachedIndexTemplates.length === 0 && llmPrompts.length === 0) {
         contentPagesContainer.innerHTML = '<div class="empty-state">No index data</div>';
         return;
       }
-      renderContentByPage(contentPagesContainer, response.atoms, response.templates ?? []);
+      renderContentView();
     });
   });
 }
 
+function renderContentView(): void {
+  const opts: ContentViewerOptions = {
+    activeUrl: cachedActiveUrl,
+    searchQuery: contentSearch.value,
+  };
+  renderContentByPage(
+    contentPagesContainer,
+    cachedIndexAtoms,
+    cachedIndexTemplates,
+    llmPrompts,
+    opts,
+  );
+}
+
 contentRefreshBtn.addEventListener('click', loadContentIndex);
+
+// Live search filtering
+let searchDebounce: ReturnType<typeof setTimeout> | null = null;
+contentSearch.addEventListener('input', () => {
+  if (searchDebounce) clearTimeout(searchDebounce);
+  searchDebounce = setTimeout(() => {
+    if (cachedIndexAtoms.length > 0 || cachedIndexTemplates.length > 0 || llmPrompts.length > 0) {
+      renderContentView();
+    }
+  }, 150);
+});
 
 // ---------------------------------------------------------------------------
 // Status management

@@ -738,6 +738,11 @@
     .cv-group {
       margin-bottom: 2px;
     }
+    .cv-group.cv-active-page {
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      border-radius: 8px;
+      margin-bottom: 6px;
+    }
     .cv-group-header {
       display: flex;
       align-items: center;
@@ -749,8 +754,25 @@
       font-size: 12px;
       user-select: none;
     }
+    .cv-active-page .cv-group-header {
+      background: rgba(34, 197, 94, 0.1);
+      border-color: rgba(34, 197, 94, 0.3);
+    }
+    .cv-active-badge {
+      font-size: 9px;
+      font-weight: 600;
+      text-transform: uppercase;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(34, 197, 94, 0.2);
+      color: var(--glow-green);
+      white-space: nowrap;
+    }
     .cv-group-header:hover {
       background: rgba(139, 92, 246, 0.08);
+    }
+    .cv-active-page .cv-group-header:hover {
+      background: rgba(34, 197, 94, 0.15);
     }
     .cv-toggle-icon {
       font-size: 9px;
@@ -771,6 +793,21 @@
       background: var(--glow-bg);
       padding: 0 6px;
       border-radius: 9999px;
+    }
+    .cv-page-link {
+      display: block;
+      font-size: 11px;
+      font-family: 'SF Mono', 'Fira Code', monospace;
+      color: var(--glow-blue);
+      text-decoration: none;
+      word-break: break-all;
+      padding: 4px 0 6px;
+      border-bottom: 1px solid var(--glow-border);
+      margin-bottom: 6px;
+    }
+    .cv-page-link:hover {
+      text-decoration: underline;
+      color: #60a5fa;
     }
     .cv-group-body {
       padding: 4px 0 4px 18px;
@@ -967,6 +1004,69 @@
       font-size: 10px;
       margin-top: 2px;
     }
+
+    /* LLM prompt entries */
+    .cv-prompt {
+      margin-bottom: 2px;
+    }
+    .cv-prompt-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      user-select: none;
+      border-left: 2px solid var(--glow-border);
+    }
+    .cv-prompt-header:hover {
+      background: rgba(139, 92, 246, 0.08);
+      border-left-color: #10a37f;
+    }
+    .cv-prompt-preview {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--glow-text);
+      opacity: 0.7;
+      font-size: 11px;
+      flex: 1;
+      min-width: 0;
+    }
+    .cv-prompt-body {
+      padding: 6px 8px 8px 18px;
+      border-left: 2px solid #10a37f;
+      margin-left: 0;
+    }
+    .cv-prompt-text {
+      font-size: 12px;
+      color: var(--glow-text);
+      line-height: 1.4;
+      margin-bottom: 4px;
+    }
+    .cv-prompt-detail {
+      font-size: 11px;
+      margin-bottom: 3px;
+    }
+    .cv-category-badge {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(16, 163, 127, 0.15);
+      color: #10a37f;
+    }
+    .cv-prompt-topic {
+      display: inline-block;
+      padding: 0 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      background: rgba(16, 163, 127, 0.1);
+      color: #10a37f;
+      border: 1px solid rgba(16, 163, 127, 0.2);
+    }
   </style>
 </head>
 <body>
@@ -1011,6 +1111,17 @@
         <div class="section-title" style="margin-bottom: 0;">Pages</div>
         <button class="btn btn-secondary" id="content-refresh-btn" style="font-size: 11px; padding: 3px 8px;">Refresh</button>
       </div>
+      <input type="text" id="content-search" placeholder="Search URLs..." style="
+        width: 100%;
+        background: var(--glow-surface);
+        border: 1px solid var(--glow-border);
+        border-radius: 6px;
+        padding: 6px 10px;
+        color: var(--glow-text);
+        font-size: 12px;
+        outline: none;
+        margin-bottom: 8px;
+      " />
       <div id="content-pages">
         <div class="empty-state">Switch to this tab to load content</div>
       </div>
@@ -1103,6 +1214,17 @@
     <input type="file" id="chatgpt-file" accept=".json" style="display: none;" />
     <button class="btn btn-secondary" id="chatgpt-btn">Import conversations.json</button>
     <span id="chatgpt-status" style="font-size: 11px; color: var(--glow-muted); margin-left: 8px;"></span>
+  </div>
+
+  <!-- LLM Prompt Import -->
+  <div class="section" id="llm-import-section">
+    <div class="section-title">LLM Prompt Import</div>
+    <div style="font-size: 12px; color: var(--glow-muted); margin-bottom: 8px;">
+      Import a CSV of prompts that led users to pages (url, prompt, topic, category)
+    </div>
+    <input type="file" id="llm-import-file" accept=".csv,.tsv,.txt" style="display: none;" />
+    <button class="btn btn-secondary" id="llm-import-btn">Import CSV</button>
+    <span id="llm-import-status" style="font-size: 11px; color: var(--glow-muted); margin-left: 8px;"></span>
   </div>
 
   </div> <!-- /tab-debug -->

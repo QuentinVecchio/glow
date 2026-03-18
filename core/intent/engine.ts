@@ -294,6 +294,20 @@ const STOP_WORDS = new Set([
   'smart', 'standard', 'special', 'offer', 'offers',
   'packages', 'package', 'series', 'system', 'systems',
   'page', 'home', 'site', 'click', 'view', 'see', 'read', 'learn',
+  // Conjunctions / prepositions / filler often found in chat messages
+  'because', 'since', 'while', 'after', 'before', 'although', 'though',
+  'toward', 'towards', 'against', 'around', 'between', 'during', 'without',
+  'within', 'upon', 'along', 'among', 'across', 'behind', 'above', 'below',
+  'under', 'over', 'up', 'down', 'back', 'still', 'even', 'already',
+  'again', 'once', 'then', 'now', 'yet', 'ever', 'never', 'always',
+  // Common verbs / adjectives that leak through
+  'am', 'go', 'going', 'looking', 'leaning', 'thinking', 'considering',
+  'trying', 'getting', 'take', 'takes', 'taken', 'come', 'comes',
+  'true', 'false', 'right', 'wrong', 'sure', 'know', 'think', 'feel',
+  'need', 'seems', 'seem', 'looks', 'look', 'current', 'currently',
+  'really', 'actually', 'basically', 'simply', 'generally', 'usually',
+  // URL noise
+  'com', 'www', 'http', 'https', 'html', 'php', 'asp', 'net', 'org', 'io',
 ]);
 
 /**

@@ -453,7 +453,7 @@ export class DefaultOrchestrator implements Orchestrator {
             { role: 'system', content: prompt.systemPrompt },
             { role: 'user', content: prompt.userPrompt },
           ],
-          maxTokens: 2048,
+          maxTokens: Math.min(8192, 1024 + effectiveSlots.length * 512),
           temperature: 0.7,
         },
         budget.createAbortSignal(),

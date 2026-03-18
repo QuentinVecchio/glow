@@ -1,15 +1,30 @@
 // extension/panel/components/content-viewer.ts — Content index viewer
-// Displays atoms and templates grouped by page (URL)
+// Displays atoms, templates, and LLM prompts grouped by page (URL)
 
 import type { ContentAtom, BlockTemplate } from '@glow/core';
+
+/** A prompt entry from a CSV import (url, prompt, topic, category). */
+export interface LlmPromptEntry {
+  url: string;
+  prompt: string;
+  topic: string;
+  category: string;
+}
+
+export interface ContentViewerOptions {
+  activeUrl?: string;
+  searchQuery?: string;
+}
 
 /** Render content index grouped by page URL. */
 export function renderContentByPage(
   container: HTMLElement,
   atoms: ContentAtom[],
   templates: BlockTemplate[],
+  llmPrompts: LlmPromptEntry[] = [],
+  options: ContentViewerOptions = {},
 ): void {
-  if (atoms.length === 0 && templates.length === 0) {
+  if (atoms.length === 0 && templates.length === 0 && llmPrompts.length === 0) {
     container.innerHTML = '<div class="empty-state">No content indexed</div>';
     return;
   }
@@ -30,21 +45,54 @@ export function renderContentByPage(
     templatesByPage.get(page)!.push(t);
   }
 
+  // Group LLM prompts by URL
+  const promptsByPage = new Map<string, LlmPromptEntry[]>();
+  for (const p of llmPrompts) {
+    if (!promptsByPage.has(p.url)) promptsByPage.set(p.url, []);
+    promptsByPage.get(p.url)!.push(p);
+  }
+
   // Collect all unique page URLs
-  const allPages = new Set([...atomsByPage.keys(), ...templatesByPage.keys()]);
+  const allPagesSet = new Set([...atomsByPage.keys(), ...templatesByPage.keys(), ...promptsByPage.keys()]);
+
+  // Filter by search query
+  const query = (options.searchQuery ?? '').toLowerCase().trim();
+  let sortedPages = [...allPagesSet];
+  if (query) {
+    sortedPages = sortedPages.filter((url) => url.toLowerCase().includes(query));
+  }
+
+  // Sort: active URL first, then alphabetically
+  const activeUrl = options.activeUrl ?? '';
+  sortedPages.sort((a, b) => {
+    const aActive = isUrlMatch(a, activeUrl);
+    const bActive = isUrlMatch(b, activeUrl);
+    if (aActive && !bActive) return -1;
+    if (!aActive && bActive) return 1;
+    return a.localeCompare(b);
+  });
+
+  // Summary parts
+  const summaryParts: string[] = [];
+  summaryParts.push(`${allPagesSet.size} page${allPagesSet.size !== 1 ? 's' : ''}`);
+  if (atoms.length > 0) summaryParts.push(`${atoms.length} atoms`);
+  if (templates.length > 0) summaryParts.push(`${templates.length} templates`);
+  if (llmPrompts.length > 0) summaryParts.push(`${llmPrompts.length} prompts`);
 
   // Summary
   let html = `
     <div class="cv-summary">
-      <div class="cv-total">${allPages.size} page${allPages.size !== 1 ? 's' : ''} &middot; ${atoms.length} atoms &middot; ${templates.length} templates</div>
+      <div class="cv-total">${summaryParts.join(' &middot; ')}${query ? ` &middot; showing ${sortedPages.length}` : ''}</div>
     </div>
   `;
 
   // Render each page
-  for (const pageUrl of allPages) {
+  for (const pageUrl of sortedPages) {
     const pageAtoms = atomsByPage.get(pageUrl) ?? [];
     const pageTemplates = templatesByPage.get(pageUrl) ?? [];
+    const pagePrompts = promptsByPage.get(pageUrl) ?? [];
     const label = shortenUrl(pageUrl);
+    const isActive = isUrlMatch(pageUrl, activeUrl);
 
     // Count atom types for this page
     const typeCounts = new Map<string, number>();
@@ -55,14 +103,17 @@ export function renderContentByPage(
     const countParts: string[] = [];
     if (pageTemplates.length > 0) countParts.push(`${pageTemplates.length} tmpl`);
     if (pageAtoms.length > 0) countParts.push(`${pageAtoms.length} atoms`);
+    if (pagePrompts.length > 0) countParts.push(`${pagePrompts.length} prompts`);
 
-    html += `<div class="cv-group">
+    html += `<div class="cv-group${isActive ? ' cv-active-page' : ''}">
       <div class="cv-group-header" data-cv-toggle>
         <span class="cv-toggle-icon">&#9654;</span>
+        ${isActive ? '<span class="cv-active-badge">active</span>' : ''}
         <span class="cv-group-title" title="${esc(pageUrl)}">${esc(label)}</span>
         <span class="cv-group-count">${countParts.join(' · ')}</span>
       </div>
-      <div class="cv-group-body" style="display:none;">`;
+      <div class="cv-group-body" style="display:none;">
+        <a href="${esc(pageUrl)}" class="cv-page-link" data-cv-navigate title="Navigate to this page">${esc(pageUrl)}</a>`;
 
     // Templates section for this page
     if (pageTemplates.length > 0) {
@@ -137,6 +188,43 @@ export function renderContentByPage(
       }
     }
 
+    // LLM Prompts section for this page
+    if (pagePrompts.length > 0) {
+      // Collect unique categories
+      const categories = new Map<string, number>();
+      for (const p of pagePrompts) {
+        const cat = p.category || 'uncategorized';
+        categories.set(cat, (categories.get(cat) ?? 0) + 1);
+      }
+      const catBreakdown = [...categories.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([cat, count]) => `<span class="cv-type-pill">${esc(cat)} <b>${count}</b></span>`)
+        .join('');
+
+      html += `<div class="cv-page-section-title">LLM Prompts (${pagePrompts.length})</div>`;
+      html += `<div class="cv-types" style="margin-bottom: 6px;">${catBreakdown}</div>`;
+
+      for (const p of pagePrompts) {
+        const preview = p.prompt.replace(/\s+/g, ' ').trim().slice(0, 60);
+        const fullPrompt = p.prompt.replace(/\s+/g, ' ').trim();
+
+        html += `
+          <div class="cv-prompt">
+            <div class="cv-prompt-header" data-cv-toggle>
+              <span class="cv-toggle-icon">&#9654;</span>
+              ${p.category ? `<span class="cv-category-badge">${esc(p.category)}</span>` : ''}
+              <span class="cv-prompt-preview">${esc(preview)}${fullPrompt.length > 60 ? '...' : ''}</span>
+            </div>
+            <div class="cv-prompt-body" style="display:none;">
+              <div class="cv-prompt-text">${esc(fullPrompt)}</div>
+              ${p.topic ? `<div class="cv-prompt-detail"><span class="cv-label">Topic</span> <span class="cv-prompt-topic">${esc(p.topic)}</span></div>` : ''}
+              ${p.category ? `<div class="cv-prompt-detail"><span class="cv-label">Category</span> ${esc(p.category)}</div>` : ''}
+              <div class="cv-prompt-detail"><span class="cv-label">URL</span> <span class="cv-value" style="font-size:10px;">${esc(p.url)}</span></div>
+            </div>
+          </div>`;
+      }
+    }
+
     html += '</div></div>';
   }
 
@@ -159,6 +247,20 @@ function bindGroupToggles(container: HTMLElement): void {
       if (icon) icon.innerHTML = visible ? '&#9654;' : '&#9660;';
     });
   });
+
+  // Navigate links — open in the current tab
+  container.querySelectorAll('[data-cv-navigate]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
+      const url = (link as HTMLAnchorElement).href;
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const tabId = tabs[0]?.id;
+        if (tabId) {
+          chrome.tabs.update(tabId, { url });
+        }
+      });
+    });
+  });
 }
 
 function shortenUrl(url: string): string {
@@ -167,6 +269,19 @@ function shortenUrl(url: string): string {
     return u.pathname === '/' ? u.hostname : u.hostname + u.pathname;
   } catch {
     return url.slice(0, 80);
+  }
+}
+
+/** Check if a page URL matches the active tab URL (ignoring trailing slashes and fragments). */
+function isUrlMatch(pageUrl: string, activeUrl: string): boolean {
+  if (!activeUrl) return false;
+  try {
+    const a = new URL(pageUrl);
+    const b = new URL(activeUrl);
+    return a.origin === b.origin &&
+      a.pathname.replace(/\/+$/, '') === b.pathname.replace(/\/+$/, '');
+  } catch {
+    return pageUrl === activeUrl;
   }
 }
 
