@@ -383,7 +383,7 @@ async function handleGenerate(
       session_.sessionId,
       pageUrl,
       [], // empty signals — intent already accumulated
-      { explicitGeneration: true },
+      { explicitGeneration: true, llmoPrompts: msg.llmoPrompts },
     );
 
     console.log(`[glow] Result: archetype=${result.intent.archetype}, confidence=${result.intent.confidence.toFixed(3)}, blocks=${result.blocks.length}, totalTime=${result.totalTimeMs}ms`);

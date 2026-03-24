@@ -542,7 +542,7 @@ function triggerGenerate(source: GenerationSource): void {
     updateStatus('generating');
 
     chrome.runtime.sendMessage(
-      { type: 'GENERATE', source, tabId },
+      { type: 'GENERATE', source, tabId, llmoPrompts: llmPrompts.length > 0 ? llmPrompts : undefined },
       (response) => {
         const blockCount = response?.blocks?.length ?? 0;
         generateStatus.textContent = blockCount > 0

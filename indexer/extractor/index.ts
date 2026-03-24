@@ -31,3 +31,8 @@ export {
   type BlockCapture,
   type VisualCaptureOptions,
 } from './visual-capture.js';
+
+export {
+  filterPersonalizableBlocks,
+  type BlockFilterOptions,
+} from './block-filter.js';

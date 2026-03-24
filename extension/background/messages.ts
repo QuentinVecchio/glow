@@ -124,6 +124,7 @@ export interface GenerateMessage {
   type: 'GENERATE';
   source: GenerationSource;
   tabId?: number;
+  llmoPrompts?: import('@glow/core').LlmoPromptEntry[];
 }
 
 export interface ClearAllMessage {

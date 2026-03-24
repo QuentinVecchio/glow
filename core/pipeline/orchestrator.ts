@@ -12,6 +12,7 @@ import type {
   BrandProfile,
   StorageInterface,
   GenerationModel,
+  LlmoPromptEntry,
 } from '../types.js';
 import {
   MAX_GENERATION_TIME_MS,
@@ -91,7 +92,7 @@ export class DefaultOrchestrator implements Orchestrator {
     sessionId: string,
     pageUrl: string,
     signals: Signal[],
-    options?: { explicitGeneration?: boolean },
+    options?: { explicitGeneration?: boolean; llmoPrompts?: LlmoPromptEntry[] },
   ): Promise<PipelineResult> {
     const budgetMs = options?.explicitGeneration ? MAX_EXPLICIT_GENERATION_TIME_MS : MAX_GENERATION_TIME_MS;
     const budget = new TimeBudget(budgetMs);
@@ -311,12 +312,23 @@ export class DefaultOrchestrator implements Orchestrator {
       };
     }
 
+    // Filter LLMO prompts to those matching the current page URL
+    const pagePrompts = (options?.llmoPrompts ?? []).filter((p) => {
+      try {
+        const pUrl = new URL(p.url);
+        const curUrl = new URL(pageUrl);
+        return pUrl.origin === curUrl.origin &&
+          pUrl.pathname.replace(/\/+$/, '') === curUrl.pathname.replace(/\/+$/, '');
+      } catch { return false; }
+    });
+
     const blockPromises = blocksToGenerate.map((template) =>
       this.generateBlock(
         template,
         selectedAtoms,
         intent,
         budget,
+        pagePrompts,
       ),
     );
 
@@ -391,6 +403,7 @@ export class DefaultOrchestrator implements Orchestrator {
     atoms: ContentAtom[],
     intent: IntentVector,
     budget: TimeBudget,
+    llmoPrompts: LlmoPromptEntry[] = [],
   ): Promise<BlockReplacement | null> {
     const reportDetail: { prompt?: { system: string; user: string; estimatedTokens: number }; response?: string; skipReason?: string } = {};
     this._blockReportDetails.set(template.id, reportDetail);
@@ -436,6 +449,7 @@ export class DefaultOrchestrator implements Orchestrator {
       effectiveSlots,
       intent,
       this.deps.brandProfile,
+      llmoPrompts,
     );
 
     reportDetail.prompt = { system: prompt.systemPrompt, user: prompt.userPrompt, estimatedTokens: prompt.estimatedTokens };

@@ -16,6 +16,7 @@ import type { StructuredData } from './extractor/structured-data.js';
 
 import { crawlSite } from './crawler.js';
 import { detectBlocks } from './extractor/block-detector.js';
+import { filterPersonalizableBlocks } from './extractor/block-filter.js';
 import { extractTemplates } from './extractor/template-extractor.js';
 import { extractAllAtoms } from './extractor/atom-extractor.js';
 import { extractStructuredData } from './extractor/structured-data.js';
@@ -102,14 +103,18 @@ export async function buildContentIndex(
     const blocks = detectBlocks(doc);
     onProgress?.('extracting', `${result.url}: ${blocks.length} blocks detected (html: ${result.html.length} bytes, body children: ${doc.body?.children.length ?? 0})`);
 
-    // Extract templates
-    const templates = extractTemplates(blocks, {
+    // Filter blocks for personalization safety (removes pricing, cart, footers, specs)
+    const personalizableBlocks = filterPersonalizableBlocks(blocks);
+    onProgress?.('extracting', `${result.url}: ${personalizableBlocks.length}/${blocks.length} blocks are personalizable`);
+
+    // Extract templates (only from personalizable blocks)
+    const templates = extractTemplates(personalizableBlocks, {
       siteId,
       sourceUrl: result.url,
     }, doc);
     allTemplates.push(...templates);
 
-    // Extract atoms
+    // Extract atoms (from all blocks — atoms are more granular and safer)
     const atoms = extractAllAtoms(blocks, { sourceUrl: result.url });
     allAtoms.push(...atoms);
 

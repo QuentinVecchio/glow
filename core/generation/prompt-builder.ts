@@ -8,6 +8,7 @@ import type {
   IntentVector,
   SlotDefinition,
   GenerationTask,
+  LlmoPromptEntry,
 } from '../types.js';
 import { MAX_INPUT_TOKENS } from '../types.js';
 
@@ -27,7 +28,8 @@ export interface PromptBuilder {
     atoms: ContentAtom[],
     slots: SlotDefinition[],
     intent: IntentVector,
-    brand: BrandProfile
+    brand: BrandProfile,
+    llmoPrompts?: LlmoPromptEntry[],
   ): PromptComponents;
 }
 
@@ -44,9 +46,10 @@ export class DefaultPromptBuilder implements PromptBuilder {
     slots: SlotDefinition[],
     intent: IntentVector,
     brand: BrandProfile,
+    llmoPrompts: LlmoPromptEntry[] = [],
   ): PromptComponents {
     const systemPrompt = this.buildSystemPrompt(task, brand);
-    const userPrompt = this.buildUserPrompt(task, atoms, slots, intent);
+    const userPrompt = this.buildUserPrompt(task, atoms, slots, intent, llmoPrompts);
 
     // Estimate total tokens
     const totalChars = systemPrompt.length + userPrompt.length;
@@ -110,6 +113,7 @@ export class DefaultPromptBuilder implements PromptBuilder {
     atoms: ContentAtom[],
     slots: SlotDefinition[],
     intent: IntentVector,
+    llmoPrompts: LlmoPromptEntry[] = [],
   ): string {
     const intentDesc = describeIntent(intent);
     const atomSection = formatAtoms(atoms);
@@ -121,13 +125,18 @@ export class DefaultPromptBuilder implements PromptBuilder {
         const groundingRule = sparseContent
           ? 'Use the source content as inspiration and stay consistent with the brand voice. You may expand on the themes present in the source atoms.'
           : 'Use facts from the provided source atoms only. Do not invent facts not present in them.';
+        const promptSection = formatLlmoPrompts(llmoPrompts);
         return [
           `## User Intent\n${intentDesc}`,
+          promptSection,
           `\n## Source Content (from the website)\n${atomSection}`,
           `\n## Slots to Personalize\n${slotSection}`,
           '\nYour task: REPLACE the current slot content with personalized content that speaks directly to the user\'s interests.',
           groundingRule,
           buildTopicGuidance(intent),
+          llmoPrompts.length > 0
+            ? 'The user likely arrived on this page after asking an AI assistant the questions listed above. Tailor the content to address those questions and expectations.'
+            : '',
           'Do NOT just paraphrase the original — make meaningful changes that reflect the user\'s browsing journey.',
           'You MUST provide a value for every slot listed above.',
           'RESPOND WITH ONLY A JSON OBJECT. No explanation. Example format: {"headline": "...", "body": "..."}',
@@ -235,6 +244,17 @@ function buildTopicGuidance(intent: IntentVector): string {
     `Every slot MUST be rewritten to highlight these topics — especially "${specific}". ` +
     `Generic content should become specific: reference "${specific}" by name where relevant. ` +
     `If a slot currently has generic text, replace it with content focused on "${specific}".`;
+}
+
+function formatLlmoPrompts(prompts: LlmoPromptEntry[]): string {
+  if (prompts.length === 0) return '';
+  const lines = prompts.slice(0, 10).map((p) => {
+    const parts = [`- "${p.prompt.slice(0, 200)}"`];
+    if (p.topic) parts.push(`[topic: ${p.topic}]`);
+    if (p.category) parts.push(`[${p.category}]`);
+    return parts.join(' ');
+  });
+  return `\n## Questions that led the user to this page (from AI assistants)\n${lines.join('\n')}`;
 }
 
 function formatSlots(slots: SlotDefinition[]): string {

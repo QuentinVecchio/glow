@@ -45,7 +45,7 @@ const NON_CONTENT_PATTERNS = /chatbot|cookie|consent|modal|popup|overlay|tooltip
 const DEFAULT_OPTIONS: Required<BlockDetectorOptions> = {
   minBlockHeight: 40,
   gapThreshold: 16,
-  maxDepth: 8,
+  maxDepth: 15,
   minContentLength: 10,
 };
 
@@ -106,6 +106,23 @@ function walkForBlocks(
         walkForBlocks(children[i], depth + 1, opts, blocks, seen, doc);
       }
       return;
+    }
+
+    // If this block contains multiple distinct content groups (heading + text/link),
+    // recurse into children to find more specific sub-blocks. This handles deeply
+    // nested sites (Shopify, Next.js) where wrapper divs with padding capture too
+    // broadly, swallowing smaller personalizable sections inside them.
+    if (hasMultipleContentGroups(el)) {
+      const childBlocks: DetectedBlock[] = [];
+      const children = el.children;
+      for (let i = 0; i < children.length; i++) {
+        walkForBlocks(children[i], depth + 1, opts, childBlocks, seen, doc);
+      }
+      if (childBlocks.length > 0) {
+        blocks.push(...childBlocks);
+        return;
+      }
+      // No child blocks found — fall through and register this one
     }
 
     seen.add(el);
@@ -231,6 +248,27 @@ function isContentBlock(el: Element): boolean {
   if (hasImage && hasLink) return true;
 
   return false;
+}
+
+/**
+ * Check if an element contains multiple distinct content groups.
+ * A content group is a heading paired with body text or links.
+ * When a single detected block contains ≥2 such groups, it's likely a wrapper
+ * that should be split into more specific sub-blocks.
+ */
+function hasMultipleContentGroups(el: Element): boolean {
+  // Count headings that are direct children or one level deep
+  let contentGroupCount = 0;
+  const children = el.children;
+
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (isContentBlock(child)) {
+      contentGroupCount++;
+    }
+  }
+
+  return contentGroupCount >= 2;
 }
 
 function hasDistinctBackground(el: Element, doc: Document): boolean {

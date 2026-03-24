@@ -1,15 +1,10 @@
 // extension/panel/components/content-viewer.ts — Content index viewer
 // Displays atoms, templates, and LLM prompts grouped by page (URL)
 
-import type { ContentAtom, BlockTemplate } from '@glow/core';
+import type { ContentAtom, BlockTemplate, LlmoPromptEntry } from '@glow/core';
 
-/** A prompt entry from a CSV import (url, prompt, topic, category). */
-export interface LlmPromptEntry {
-  url: string;
-  prompt: string;
-  topic: string;
-  category: string;
-}
+/** Re-export for panel.ts convenience. */
+export type { LlmoPromptEntry as LlmPromptEntry } from '@glow/core';
 
 export interface ContentViewerOptions {
   activeUrl?: string;
@@ -188,7 +183,7 @@ export function renderContentByPage(
       }
     }
 
-    // LLM Prompts section for this page
+    // LLMO Prompts section for this page
     if (pagePrompts.length > 0) {
       // Collect unique categories
       const categories = new Map<string, number>();
@@ -201,7 +196,7 @@ export function renderContentByPage(
         .map(([cat, count]) => `<span class="cv-type-pill">${esc(cat)} <b>${count}</b></span>`)
         .join('');
 
-      html += `<div class="cv-page-section-title">LLM Prompts (${pagePrompts.length})</div>`;
+      html += `<div class="cv-page-section-title">LLMO Prompts (${pagePrompts.length})</div>`;
       html += `<div class="cv-types" style="margin-bottom: 6px;">${catBreakdown}</div>`;
 
       for (const p of pagePrompts) {

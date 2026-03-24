@@ -3,6 +3,7 @@
 
 import type { ContentAtom, BlockTemplate, BrandProfile } from '@glow/core';
 import { detectBlocks } from '../../indexer/extractor/block-detector.js';
+import { filterPersonalizableBlocks } from '../../indexer/extractor/block-filter.js';
 import { extractAllAtoms } from '../../indexer/extractor/atom-extractor.js';
 import { extractTemplates } from '../../indexer/extractor/template-extractor.js';
 
@@ -56,7 +57,11 @@ export async function indexCurrentPage(opts?: { skipSettle?: boolean }): Promise
       return;
     }
 
-    // Extract atoms from blocks
+    // Filter blocks for personalization safety
+    const personalizableBlocks = filterPersonalizableBlocks(blocks);
+    console.log(`[glow] Live indexer: ${personalizableBlocks.length}/${blocks.length} blocks are personalizable`);
+
+    // Extract atoms from all blocks (atoms are granular and safer)
     const atoms = extractAllAtoms(blocks, { sourceUrl: pageUrl });
 
     // Populate topics on atoms from page context
@@ -65,9 +70,9 @@ export async function indexCurrentPage(opts?: { skipSettle?: boolean }): Promise
       atom.metadata.topics = extractAtomTopics(atom.content, pageTopics);
     }
 
-    // Extract templates
+    // Extract templates (only from personalizable blocks)
     const templates = extractTemplates(
-      blocks,
+      personalizableBlocks,
       { siteId, sourceUrl: pageUrl },
       document,
     );

@@ -498,6 +498,18 @@ export interface ContentIndex {
 }
 
 // =============================================================================
+// LLMO Prompts
+// =============================================================================
+
+/** A prompt entry from external LLM tools (ChatGPT, Claude, Perplexity) that led to a page visit. */
+export interface LlmoPromptEntry {
+  url: string;
+  prompt: string;
+  topic: string;
+  category: string;
+}
+
+// =============================================================================
 // Constants
 // =============================================================================
 
