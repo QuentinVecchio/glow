@@ -115,13 +115,15 @@ export class IndexedDBStorageAdapter implements StorageInterface {
           }
         });
 
-        // Simple relevance scoring using cosine similarity if embeddings exist
+        // Simple relevance scoring using cosine similarity if embeddings exist.
+        // Atoms without embeddings (e.g. from live indexer) are kept but ranked after those with embeddings.
         if (_embedding.length > 0) {
           atoms = atoms
-            .filter((a) => a.embedding && a.embedding.length > 0)
             .map((a) => ({
               atom: a,
-              score: cosineSim(_embedding, a.embedding!),
+              score: a.embedding && a.embedding.length > 0
+                ? cosineSim(_embedding, a.embedding)
+                : -1,
             }))
             .sort((a, b) => b.score - a.score)
             .map((r) => r.atom);
