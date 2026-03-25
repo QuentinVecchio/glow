@@ -6,6 +6,7 @@ import type {
   BrandProfile,
   ContentAtom,
   IntentVector,
+  Signal,
   SlotDefinition,
   GenerationTask,
   LlmoPromptEntry,
@@ -30,6 +31,8 @@ export interface PromptBuilder {
     intent: IntentVector,
     brand: BrandProfile,
     llmoPrompts?: LlmoPromptEntry[],
+    pageUrl?: string,
+    accumulatedSignals?: Signal[],
   ): PromptComponents;
 }
 
@@ -47,9 +50,11 @@ export class DefaultPromptBuilder implements PromptBuilder {
     intent: IntentVector,
     brand: BrandProfile,
     llmoPrompts: LlmoPromptEntry[] = [],
+    pageUrl: string = '',
+    accumulatedSignals: Signal[] = [],
   ): PromptComponents {
     const systemPrompt = this.buildSystemPrompt(task, brand);
-    const userPrompt = this.buildUserPrompt(task, atoms, slots, intent, llmoPrompts);
+    const userPrompt = this.buildUserPrompt(task, atoms, slots, intent, llmoPrompts, pageUrl, accumulatedSignals);
 
     // Estimate total tokens
     const totalChars = systemPrompt.length + userPrompt.length;
@@ -114,6 +119,8 @@ export class DefaultPromptBuilder implements PromptBuilder {
     slots: SlotDefinition[],
     intent: IntentVector,
     llmoPrompts: LlmoPromptEntry[] = [],
+    pageUrl: string = '',
+    accumulatedSignals: Signal[] = [],
   ): string {
     const intentDesc = describeIntent(intent);
     const atomSection = formatAtoms(atoms);
@@ -121,25 +128,25 @@ export class DefaultPromptBuilder implements PromptBuilder {
 
     switch (task) {
       case 'content_fill': {
-        const sparseContent = atoms.length < 5;
-        const groundingRule = sparseContent
-          ? 'Use the source content as inspiration and stay consistent with the brand voice. You may expand on the themes present in the source atoms.'
-          : 'Use facts from the provided source atoms only. Do not invent facts not present in them.';
+        const journeySection = buildJourneySummary(accumulatedSignals);
         const promptSection = formatLlmoPrompts(llmoPrompts);
+        const pageContext = pageUrl ? formatPageContext(pageUrl) : '';
+        const topicGuidance = buildTopicGuidance(intent);
+
         return [
-          `## User Intent\n${intentDesc}`,
+          // Lead with the concrete journey — this is the most useful context for the model
+          journeySection,
+          pageContext,
           promptSection,
-          `\n## Source Content (from the website)\n${atomSection}`,
+          // Then the source content and slots
+          atomSection.length > 0 ? `\n## Source Content (from the website)\n${atomSection}` : '',
           `\n## Slots to Personalize\n${slotSection}`,
-          '\nYour task: REPLACE the current slot content with personalized content that speaks directly to the user\'s interests.',
-          groundingRule,
-          buildTopicGuidance(intent),
-          llmoPrompts.length > 0
-            ? 'The user likely arrived on this page after asking an AI assistant the questions listed above. Tailor the content to address those questions and expectations.'
-            : '',
-          'Do NOT just paraphrase the original — make meaningful changes that reflect the user\'s browsing journey.',
-          'You MUST provide a value for every slot listed above.',
-          'RESPOND WITH ONLY A JSON OBJECT. No explanation. Example format: {"headline": "...", "body": "..."}',
+          // Clear, concise instructions
+          `\nRewrite each slot to speak directly to this user's browsing journey.`,
+          topicGuidance,
+          'Use facts from the source content and journey context. Do NOT invent product names or features not mentioned above.',
+          'Make meaningful changes — generic rewording is not useful.',
+          'RESPOND WITH ONLY A JSON OBJECT mapping slot names to new content. Example: {"headline": "...", "body": "..."}',
         ].filter(Boolean).join('\n');
       }
 
@@ -185,7 +192,7 @@ export class DefaultPromptBuilder implements PromptBuilder {
 
 const TASK_SYSTEM_INSTRUCTIONS: Record<GenerationTask, string> = {
   content_fill:
-    'You are a content personalization engine. Fill template slots with personalized content based on the user\'s browsing interests. If user topics are provided, the content MUST prominently feature those topics. Use facts from the provided source atoms only.\n\nIMPORTANT: Keep your reasoning VERY brief (under 200 words). Then output the final JSON object. The last thing in your response MUST be the JSON object with all slot values.',
+    'You personalize website content based on a user\'s browsing journey. You receive: their browsing history on this site, the page being personalized, source content, and template slots to fill.\n\nYour job: rewrite each slot so it speaks directly to what this specific user has been exploring. Be concrete — reference the specific products, features, or topics they browsed. Do not be generic.\n\nKeep reasoning brief. The last thing in your response MUST be a JSON object with all slot values.',
   layout_adapt:
     'You are a layout-aware HTML generator. Produce modified HTML blocks that serve the user\'s intent while maintaining visual consistency. Use inline styles only — no external stylesheets.',
   atom_select:
@@ -199,22 +206,15 @@ const TASK_SYSTEM_INSTRUCTIONS: Record<GenerationTask, string> = {
 // ---------------------------------------------------------------------------
 
 function describeIntent(intent: IntentVector): string {
-  const lines = [
-    `Archetype: ${intent.archetype} (confidence: ${intent.confidence.toFixed(2)})`,
-    `Content depth: ${intent.contentDepth}`,
-    `Audience: ${intent.audienceMode}`,
-    `Emotional register: ${intent.emotionalRegister}`,
-    `Signals processed: ${intent.signalCount}`,
-  ];
-  if (intent.topics.length > 0) {
-    const scores = intent.topicScores ?? [];
-    const weighted = intent.topics.slice(0, 15).map((t, i) => {
-      const pct = Math.round((scores[i] ?? 0.5) * 100);
-      return `${t} (${pct}%)`;
-    });
-    lines.push(`User interests ranked by engagement (MUST be reflected in generated content, prioritize higher-ranked topics): ${weighted.join(', ')}`);
-  }
-  return lines.join('\n');
+  // Keep intent description minimal — the journey summary carries the detail now
+  if (intent.topics.length === 0) return '';
+
+  const scores = intent.topicScores ?? [];
+  const weighted = intent.topics.slice(0, 10).map((t, i) => {
+    const pct = Math.round((scores[i] ?? 0.5) * 100);
+    return `${t} (${pct}%)`;
+  });
+  return `User interests (ranked): ${weighted.join(', ')}`;
 }
 
 function formatAtoms(atoms: ContentAtom[]): string {
@@ -230,20 +230,165 @@ function formatAtoms(atoms: ContentAtom[]): string {
 function buildTopicGuidance(intent: IntentVector): string {
   if (intent.topics.length === 0) return '';
 
-  // Filter out URL-like junk from topics before using in the prompt
+  // Filter out junk but keep short tokens (e.g. "x5") and dashed product names (e.g. "x-models")
   const cleanTopics = intent.topics.filter((t) =>
-    !t.includes('-') && !/html?$/i.test(t) && t.length >= 3 && t.length <= 25
+    !/html?$/i.test(t) && t.length >= 2 && t.length <= 30
   );
   const topTopics = (cleanTopics.length > 0 ? cleanTopics : intent.topics).slice(0, 10).join(', ');
 
-  // Pick the most specific clean topic (longest single word, not a slug)
+  // Pick the most specific topic — prefer longer, non-generic words
   const specific = cleanTopics
+    .filter((t) => t.length >= 2)
     .sort((a, b) => b.length - a.length)[0] ?? intent.topics[0];
 
+  // Pick a secondary topic for variety (first topic that isn't the specific one)
+  const secondary = cleanTopics.find((t) => t !== specific && t.length >= 2) ?? '';
+
+  const secondaryNote = secondary
+    ? ` Also reference "${secondary}" where it adds relevant context.`
+    : '';
+
   return `The user has been browsing pages related to: ${topTopics}. ` +
-    `Every slot MUST be rewritten to highlight these topics — especially "${specific}". ` +
+    `Every slot MUST be rewritten to highlight these topics — especially "${specific}".${secondaryNote} ` +
     `Generic content should become specific: reference "${specific}" by name where relevant. ` +
     `If a slot currently has generic text, replace it with content focused on "${specific}".`;
+}
+
+// ---------------------------------------------------------------------------
+// Browsing journey summary
+// ---------------------------------------------------------------------------
+
+/** Build a human-readable summary of the user's browsing journey from accumulated signals. */
+function buildJourneySummary(signals: Signal[]): string {
+  if (signals.length === 0) return '';
+
+  // Collect page visits with metadata
+  interface PageVisit {
+    url: string;
+    title: string;
+    headings: string[];
+    breadcrumbs: string[];
+    jsonLdNames: string[];
+    engagement: number; // accumulated engagement score
+    clicks: string[];   // clicked text on this page
+  }
+
+  const pages = new Map<string, PageVisit>();
+  const pageOrder: string[] = [];
+
+  for (const signal of signals) {
+    const pageKey = normalizeUrl(signal.pageUrl);
+    if (!pageKey) continue;
+
+    if (signal.type === 'page_visit') {
+      if (!pages.has(pageKey)) {
+        pageOrder.push(pageKey);
+        pages.set(pageKey, {
+          url: signal.pageUrl,
+          title: String(signal.data.title ?? ''),
+          headings: (signal.data.headings as string[] ?? []).slice(0, 3),
+          breadcrumbs: signal.data.breadcrumbs as string[] ?? [],
+          jsonLdNames: signal.data.jsonLdNames as string[] ?? [],
+          engagement: 0,
+          clicks: [],
+        });
+      }
+    }
+
+    const page = pages.get(pageKey);
+    if (!page) continue;
+
+    if (signal.type === 'scroll_depth') {
+      const depth = Number(signal.data.maxDepth ?? 0);
+      page.engagement += depth * 2;
+    }
+    if (signal.type === 'click_target') {
+      const text = String(signal.data.text ?? '').trim();
+      if (text.length > 2 && text.length < 80 && page.clicks.length < 5) {
+        page.clicks.push(text);
+      }
+      page.engagement += 1;
+    }
+    if (signal.type === 'viewport_block_visibility') {
+      page.engagement += 0.5;
+    }
+    if (signal.type === 'hover_dwell') {
+      page.engagement += 0.3;
+    }
+  }
+
+  if (pages.size === 0) return '';
+
+  // Build the summary — ordered by visit time, with engagement info
+  const lines: string[] = ['## Browsing Journey'];
+  lines.push(`The user visited ${pages.size} page${pages.size > 1 ? 's' : ''} on this site:\n`);
+
+  for (const key of pageOrder) {
+    const page = pages.get(key)!;
+    // Page title or best available name
+    const name = page.jsonLdNames[0] ?? page.title ?? page.url;
+    const cleanName = name.replace(/\s*[|–—]\s*.*$/, '').trim(); // strip " | Site Name" suffix
+
+    let line = `- **${cleanName}**`;
+
+    // Add breadcrumb context if available
+    if (page.breadcrumbs.length > 1) {
+      line += ` (${page.breadcrumbs.join(' > ')})`;
+    }
+
+    // Add engagement indicator
+    if (page.engagement > 4) {
+      line += ' — high engagement';
+    } else if (page.engagement > 2) {
+      line += ' — moderate engagement';
+    }
+
+    // Add key headings if not redundant with title
+    const uniqueHeadings = page.headings.filter(h =>
+      h.toLowerCase() !== cleanName.toLowerCase() && h.length > 3
+    );
+    if (uniqueHeadings.length > 0) {
+      line += `\n  Sections: ${uniqueHeadings.slice(0, 3).join(', ')}`;
+    }
+
+    // Add key clicks
+    if (page.clicks.length > 0) {
+      line += `\n  Clicked: ${page.clicks.slice(0, 3).map(c => `"${c}"`).join(', ')}`;
+    }
+
+    lines.push(line);
+  }
+
+  return lines.join('\n');
+}
+
+function normalizeUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return u.hostname + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/** Format page URL context for sparse-atom situations. */
+function formatPageContext(pageUrl: string): string {
+  try {
+    const url = new URL(pageUrl);
+    const pathSegments = url.pathname
+      .split('/')
+      .filter((s) => s.length > 0)
+      .map((s) => s.replace(/\.html?$/, '').replace(/-/g, ' '))
+      .join(' > ');
+    const siteName = url.hostname.replace(/^www\./, '');
+    const parts = [`\n## Page Context`];
+    parts.push(`Site: ${siteName}`);
+    if (pathSegments) parts.push(`Page path: ${pathSegments}`);
+    parts.push('Use this context to stay on-topic when source atoms are limited.');
+    return parts.join('\n');
+  } catch {
+    return '';
+  }
 }
 
 function formatLlmoPrompts(prompts: LlmoPromptEntry[]): string {

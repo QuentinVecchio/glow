@@ -469,7 +469,7 @@ describe('Prompt Builder', () => {
     const intent = makeIntent();
     const result = builder.build('content_fill', atoms, slots, intent, mockBrand);
 
-    expect(result.systemPrompt).toContain('content personalization');
+    expect(result.systemPrompt).toContain('personalize website content');
     expect(result.systemPrompt).toContain('professional');
     expect(result.systemPrompt).toContain('guaranteed'); // Forbidden term
     expect(result.userPrompt).toContain('Cloud platform overview');
@@ -496,17 +496,19 @@ describe('Prompt Builder', () => {
     expect(result.estimatedTokens).toBeLessThanOrEqual(2000);
   });
 
-  it('includes intent description in user prompt', () => {
+  it('includes intent topics in user prompt', () => {
     const intent = makeIntent({
       archetype: 'compare',
       confidence: 0.85,
       contentDepth: 'comprehensive',
+      topics: ['electric-cars', 'charging', 'range'],
+      topicScores: [1.0, 0.8, 0.6],
     });
     const result = builder.build('content_fill', [], [], intent, mockBrand);
 
-    expect(result.userPrompt).toContain('compare');
-    expect(result.userPrompt).toContain('0.85');
-    expect(result.userPrompt).toContain('comprehensive');
+    expect(result.userPrompt).toContain('electric-cars');
+    expect(result.userPrompt).toContain('charging');
+    expect(result.userPrompt).toContain('range');
   });
 });
 

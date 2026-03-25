@@ -47,12 +47,13 @@ export class SignalCollector {
     }
   }
 
-  /** Emit a page visit signal for the current page. */
+  /** Emit a page visit signal for the current page, enriched with DOM metadata. */
   private emitPageVisit(): void {
     this.emit('page_visit', {
       url: location.href,
       referrer: document.referrer,
       title: document.title,
+      ...extractPageMetadata(),
     });
   }
 
@@ -149,6 +150,7 @@ export class SignalCollector {
             selector,
             dwellMs: HOVER_DWELL_THRESHOLD_MS,
             blockType: target.tagName.toLowerCase(),
+            blockText: extractBlockText(target),
           });
           this.hoverTimers.delete(selector);
         }, HOVER_DWELL_THRESHOLD_MS),
@@ -212,6 +214,7 @@ export class SignalCollector {
                   blockSelector: selector,
                   visiblePercent: 100,
                   durationMs,
+                  blockText: extractBlockText(el),
                 });
               }
               visibilityTimers.delete(el);
@@ -383,4 +386,126 @@ function isContentBlock(el: HTMLElement): boolean {
 function isFormField(el: HTMLElement): boolean {
   const tag = el.tagName.toLowerCase();
   return ['input', 'textarea', 'select'].includes(tag);
+}
+
+// ---------------------------------------------------------------------------
+// Block text extraction (for engagement signals)
+// ---------------------------------------------------------------------------
+
+/**
+ * Extract the most meaningful text from a content block for topic extraction.
+ * Prefers headings (h1-h3), then falls back to the first paragraph or direct text.
+ * Returns a short string suitable for keyword extraction.
+ */
+function extractBlockText(el: Element): string {
+  // Try headings first — strongest topic signal within a block
+  const heading = el.querySelector('h1, h2, h3, h4');
+  if (heading) {
+    const text = (heading.textContent ?? '').trim();
+    if (text.length > 2) return text.slice(0, 200);
+  }
+
+  // Try first paragraph
+  const para = el.querySelector('p');
+  if (para) {
+    const text = (para.textContent ?? '').trim();
+    if (text.length > 2) return text.slice(0, 200);
+  }
+
+  // Fall back to direct text content (trimmed)
+  const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return text.slice(0, 200);
+}
+
+// ---------------------------------------------------------------------------
+// Page metadata extraction
+// ---------------------------------------------------------------------------
+
+/** Extract structured metadata from the current page DOM. */
+function extractPageMetadata(): {
+  headings?: string[];
+  metaDescription?: string;
+  ogTitle?: string;
+  breadcrumbs?: string[];
+  jsonLdTypes?: string[];
+  jsonLdNames?: string[];
+} {
+  const result: Record<string, unknown> = {};
+
+  // H1 and H2 headings (strong topical signal)
+  const headings: string[] = [];
+  document.querySelectorAll('h1, h2').forEach((el) => {
+    const text = (el.textContent ?? '').trim();
+    if (text.length > 1 && text.length < 200) headings.push(text);
+  });
+  if (headings.length > 0) result.headings = headings.slice(0, 10);
+
+  // Meta description
+  const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute('content')?.trim();
+  if (metaDesc) result.metaDescription = metaDesc.slice(0, 300);
+
+  // OpenGraph title (often more descriptive than <title>)
+  const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim();
+  if (ogTitle) result.ogTitle = ogTitle.slice(0, 200);
+
+  // Breadcrumbs — try common patterns
+  const breadcrumbs = extractBreadcrumbs();
+  if (breadcrumbs.length > 0) result.breadcrumbs = breadcrumbs;
+
+  // JSON-LD structured data
+  const jsonLdTypes: string[] = [];
+  const jsonLdNames: string[] = [];
+  document.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
+    try {
+      const data = JSON.parse(script.textContent ?? '');
+      const items = Array.isArray(data) ? data : [data];
+      for (const item of items) {
+        if (item['@type']) {
+          const types = Array.isArray(item['@type']) ? item['@type'] : [item['@type']];
+          jsonLdTypes.push(...types.map((t: string) => String(t)));
+        }
+        if (item.name && typeof item.name === 'string') {
+          jsonLdNames.push(item.name.trim());
+        }
+        // Also check nested items (e.g. mainEntity, itemListElement)
+        if (item.mainEntity?.name) jsonLdNames.push(String(item.mainEntity.name).trim());
+        if (Array.isArray(item.itemListElement)) {
+          for (const li of item.itemListElement) {
+            if (li.item?.name) jsonLdNames.push(String(li.item.name).trim());
+            if (li.name) jsonLdNames.push(String(li.name).trim());
+          }
+        }
+      }
+    } catch { /* ignore parse errors */ }
+  });
+  if (jsonLdTypes.length > 0) result.jsonLdTypes = [...new Set(jsonLdTypes)].slice(0, 5);
+  if (jsonLdNames.length > 0) result.jsonLdNames = [...new Set(jsonLdNames)].slice(0, 10);
+
+  return result;
+}
+
+/** Extract breadcrumb trail from common DOM patterns. */
+function extractBreadcrumbs(): string[] {
+  // Try aria breadcrumb
+  let nav = document.querySelector('nav[aria-label*="breadcrumb" i], [role="navigation"][aria-label*="breadcrumb" i]');
+  // Try common class names
+  if (!nav) nav = document.querySelector('.breadcrumb, .breadcrumbs, [class*="breadcrumb"]');
+  // Try schema.org BreadcrumbList
+  if (!nav) nav = document.querySelector('[itemtype*="BreadcrumbList"]');
+
+  if (!nav) return [];
+
+  const items: string[] = [];
+  // Try list items first, then links
+  const elements = nav.querySelectorAll('li, a');
+  const seen = new Set<string>();
+  elements.forEach((el) => {
+    const text = (el.textContent ?? '').trim().replace(/[>›»/|]/g, '').trim();
+    if (text.length > 0 && text.length < 100 && !seen.has(text)) {
+      seen.add(text);
+      items.push(text);
+    }
+  });
+
+  return items.slice(0, 8);
 }

@@ -92,7 +92,7 @@ export class DefaultOrchestrator implements Orchestrator {
     sessionId: string,
     pageUrl: string,
     signals: Signal[],
-    options?: { explicitGeneration?: boolean; llmoPrompts?: LlmoPromptEntry[] },
+    options?: { explicitGeneration?: boolean; llmoPrompts?: LlmoPromptEntry[]; accumulatedSignals?: Signal[] },
   ): Promise<PipelineResult> {
     const budgetMs = options?.explicitGeneration ? MAX_EXPLICIT_GENERATION_TIME_MS : MAX_GENERATION_TIME_MS;
     const budget = new TimeBudget(budgetMs);
@@ -187,17 +187,51 @@ export class DefaultOrchestrator implements Orchestrator {
     const templates = templateResult.current;
     const totalTemplateCount = templateResult.totalCount;
 
-    // Only use atoms from the current page — generated content must be
-    // grounded in facts that actually exist on the page being personalized.
-    const retrievedAtoms = allAtoms.filter((a) => isSamePage(a.sourceUrl, pageUrl));
+    // Start with atoms from the current page
+    const currentPageAtoms = allAtoms.filter((a) => isSamePage(a.sourceUrl, pageUrl));
+
+    // When current-page atoms are sparse, supplement with topic-relevant
+    // cross-page atoms from the user's browsing session. This gives the model
+    // real facts from pages the user actually visited (e.g. X5 specs when
+    // personalizing the homepage for an X5-interested user).
+    let retrievedAtoms = currentPageAtoms;
+    const MIN_ATOMS_THRESHOLD = 5;
+    if (currentPageAtoms.length < MIN_ATOMS_THRESHOLD && intent.topics.length > 0) {
+      const crossPageAtoms = allAtoms.filter((a) => !isSamePage(a.sourceUrl, pageUrl));
+      const intentTopics = new Set(intent.topics.map((t) => t.toLowerCase()));
+
+      // Score cross-page atoms by topic overlap with intent
+      const scored = crossPageAtoms.map((a) => {
+        const atomTopics = a.metadata.topics.map((t) => t.toLowerCase());
+        let topicScore = 0;
+        for (const at of atomTopics) {
+          for (const it of intentTopics) {
+            if (at === it || at.includes(it) || it.includes(at)) { topicScore++; break; }
+          }
+        }
+        return { atom: a, topicScore };
+      });
+
+      // Only include atoms with at least 1 topic match, sorted by relevance
+      const relevant = scored
+        .filter((s) => s.topicScore > 0)
+        .sort((a, b) => b.topicScore - a.topicScore)
+        .slice(0, MIN_ATOMS_THRESHOLD * 2)
+        .map((s) => s.atom);
+
+      if (relevant.length > 0) {
+        console.log(`[glow] Supplementing ${currentPageAtoms.length} page atoms with ${relevant.length} cross-page atoms (topics: ${intent.topics.slice(0, 5).join(', ')})`);
+        retrievedAtoms = [...currentPageAtoms, ...relevant];
+      }
+    }
 
     // Debug: log URL comparison when few atoms match
-    if (retrievedAtoms.length < 5 && allAtoms.length > 0) {
+    if (currentPageAtoms.length < 5 && allAtoms.length > 0) {
       const sampleUrls = [...new Set(allAtoms.slice(0, 5).map((a) => a.sourceUrl))];
       console.log(`[glow] Orchestrator: pageUrl="${pageUrl}", sample atom URLs: ${sampleUrls.join(', ')}`);
     }
 
-    console.log(`[glow] Orchestrator: atoms=${retrievedAtoms.length} (${allAtoms.length - retrievedAtoms.length} cross-page excluded), templates=${templates.length}, level=${level}, maxBlocks=${maxBlocks}, explicit=${!!options?.explicitGeneration}, topics=${intent.topics.slice(0, 10).join(',')}, budgetExpired=${budget.isExpired}`);
+    console.log(`[glow] Orchestrator: atoms=${retrievedAtoms.length} (${currentPageAtoms.length} page + ${retrievedAtoms.length - currentPageAtoms.length} cross-page), templates=${templates.length}, level=${level}, maxBlocks=${maxBlocks}, explicit=${!!options?.explicitGeneration}, topics=${intent.topics.slice(0, 10).join(',')}, budgetExpired=${budget.isExpired}`);
 
     if (budget.isExpired) {
       return {
@@ -207,7 +241,7 @@ export class DefaultOrchestrator implements Orchestrator {
         cacheHit: false,
         generationReport: {
           totalAtoms: allAtoms.length,
-          currentPageAtoms: retrievedAtoms.length,
+          currentPageAtoms: currentPageAtoms.length,
           totalTemplates: totalTemplateCount,
           currentPageTemplates: templates.length,
           templateResults: [],
@@ -304,7 +338,7 @@ export class DefaultOrchestrator implements Orchestrator {
         cacheHit: false,
         generationReport: {
           totalAtoms: allAtoms.length,
-          currentPageAtoms: retrievedAtoms.length,
+          currentPageAtoms: currentPageAtoms.length,
           totalTemplates: totalTemplateCount,
           currentPageTemplates: templates.length,
           templateResults: templateReports,
@@ -322,6 +356,8 @@ export class DefaultOrchestrator implements Orchestrator {
       } catch { return false; }
     });
 
+    const accumulatedSignals = options?.accumulatedSignals ?? [];
+
     const blockPromises = blocksToGenerate.map((template) =>
       this.generateBlock(
         template,
@@ -329,6 +365,8 @@ export class DefaultOrchestrator implements Orchestrator {
         intent,
         budget,
         pagePrompts,
+        pageUrl,
+        accumulatedSignals,
       ),
     );
 
@@ -382,7 +420,7 @@ export class DefaultOrchestrator implements Orchestrator {
       cacheHit: false,
       generationReport: {
         totalAtoms: allAtoms.length,
-        currentPageAtoms: retrievedAtoms.length,
+        currentPageAtoms: currentPageAtoms.length,
         totalTemplates: totalTemplateCount,
         currentPageTemplates: templates.length,
         templateResults: templateReports,
@@ -404,6 +442,8 @@ export class DefaultOrchestrator implements Orchestrator {
     intent: IntentVector,
     budget: TimeBudget,
     llmoPrompts: LlmoPromptEntry[] = [],
+    pageUrl: string = '',
+    accumulatedSignals: Signal[] = [],
   ): Promise<BlockReplacement | null> {
     const reportDetail: { prompt?: { system: string; user: string; estimatedTokens: number }; response?: string; skipReason?: string } = {};
     this._blockReportDetails.set(template.id, reportDetail);
@@ -450,6 +490,8 @@ export class DefaultOrchestrator implements Orchestrator {
       intent,
       this.deps.brandProfile,
       llmoPrompts,
+      pageUrl,
+      accumulatedSignals,
     );
 
     reportDetail.prompt = { system: prompt.systemPrompt, user: prompt.userPrompt, estimatedTokens: prompt.estimatedTokens };

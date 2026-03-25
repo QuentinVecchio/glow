@@ -227,6 +227,18 @@ export interface PageVisitData {
   url: string;
   referrer: string;
   title: string;
+  /** H1 and H2 headings on the page. */
+  headings?: string[];
+  /** Meta description content. */
+  metaDescription?: string;
+  /** OpenGraph title. */
+  ogTitle?: string;
+  /** Breadcrumb trail extracted from the page (e.g. ["Home", "X Models", "X5"]). */
+  breadcrumbs?: string[];
+  /** JSON-LD @type values (e.g. "Product", "Article"). */
+  jsonLdTypes?: string[];
+  /** Human-readable names from JSON-LD (e.g. product name). */
+  jsonLdNames?: string[];
 }
 
 export interface ScrollDepthData {

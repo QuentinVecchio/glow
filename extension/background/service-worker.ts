@@ -157,6 +157,12 @@ async function initOrchestrator(siteId?: string): Promise<DefaultOrchestrator | 
 /** Track the last known page URL per tab for use in explicit generation. */
 const tabPageUrls = new Map<number, string>();
 
+/** Accumulated signals across all batches for each tab (full browsing session). */
+const tabAccumulatedSignals = new Map<number, import('@glow/core').Signal[]>();
+
+/** Max signals to keep per tab to bound memory. */
+const MAX_ACCUMULATED_SIGNALS = 500;
+
 /** Track the generation source for chatgpt signals per tab. */
 const tabHasChatGptSignals = new Map<number, boolean>();
 
@@ -280,9 +286,18 @@ async function handleSignalBatch(
     signal: msg.signals[msg.signals.length - 1],
   });
 
-  // Update intent state only (no generation)
+  // Accumulate signals across batches so topic extraction sees the full session
+  const accumulated = tabAccumulatedSignals.get(tabId) ?? [];
+  accumulated.push(...msg.signals);
+  // Trim to keep memory bounded — keep most recent signals
+  if (accumulated.length > MAX_ACCUMULATED_SIGNALS) {
+    accumulated.splice(0, accumulated.length - MAX_ACCUMULATED_SIGNALS);
+  }
+  tabAccumulatedSignals.set(tabId, accumulated);
+
+  // Update intent state using ALL accumulated signals (not just this batch)
   const currentIntent = tabIntents.get(tabId) ?? null;
-  const intent = intentEngine.ingestSignals(currentIntent, msg.signals);
+  const intent = intentEngine.ingestSignals(currentIntent, accumulated);
   persistIntent(tabId, intent);
 
   // Sync intent to orchestrator so it's ready when Generate is clicked
@@ -383,7 +398,7 @@ async function handleGenerate(
       session_.sessionId,
       pageUrl,
       [], // empty signals — intent already accumulated
-      { explicitGeneration: true, llmoPrompts: msg.llmoPrompts },
+      { explicitGeneration: true, llmoPrompts: msg.llmoPrompts, accumulatedSignals: tabAccumulatedSignals.get(tabId) ?? [] },
     );
 
     console.log(`[glow] Result: archetype=${result.intent.archetype}, confidence=${result.intent.confidence.toFixed(3)}, blocks=${result.blocks.length}, totalTime=${result.totalTimeMs}ms`);
@@ -479,6 +494,7 @@ async function handleClearAll(tabId: number): Promise<void> {
   // Clear per-tab state
   tabIntents.delete(tabId);
   tabPageUrls.delete(tabId);
+  tabAccumulatedSignals.delete(tabId);
   tabHasChatGptSignals.delete(tabId);
   processingTabs.delete(tabId);
 

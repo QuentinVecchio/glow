@@ -389,12 +389,92 @@ function extractTopicsFromSignals(
       for (const seg of extractUrlTopics(url)) {
         scores.set(seg, (scores.get(seg) ?? 0) + 1.5 * recency * engagement);
       }
+
+      // Page headings (H1/H2) — very strong topical signal
+      const headings = signal.data.headings as string[] | undefined;
+      if (headings) {
+        for (const heading of headings.slice(0, 5)) {
+          for (const word of extractTopicWords(heading)) {
+            scores.set(word, (scores.get(word) ?? 0) + 3.0 * recency * engagement);
+          }
+        }
+      }
+
+      // Meta description — moderate signal, broad context
+      const metaDesc = signal.data.metaDescription as string | undefined;
+      if (metaDesc) {
+        for (const word of extractTopicWords(metaDesc)) {
+          scores.set(word, (scores.get(word) ?? 0) + 1.0 * recency * engagement);
+        }
+      }
+
+      // OG title — often more descriptive than page title
+      const ogTitle = signal.data.ogTitle as string | undefined;
+      if (ogTitle) {
+        for (const word of extractTopicWords(ogTitle)) {
+          scores.set(word, (scores.get(word) ?? 0) + 2.0 * recency * engagement);
+        }
+      }
+
+      // Breadcrumbs — category hierarchy, strong signal
+      const breadcrumbs = signal.data.breadcrumbs as string[] | undefined;
+      if (breadcrumbs) {
+        for (const crumb of breadcrumbs) {
+          for (const word of extractTopicWords(crumb)) {
+            scores.set(word, (scores.get(word) ?? 0) + 2.5 * recency * engagement);
+          }
+        }
+      }
+
+      // JSON-LD names (product names, article titles) — strongest structured signal
+      const jsonLdNames = signal.data.jsonLdNames as string[] | undefined;
+      if (jsonLdNames) {
+        for (const name of jsonLdNames) {
+          for (const word of extractTopicWords(name)) {
+            scores.set(word, (scores.get(word) ?? 0) + 3.5 * recency * engagement);
+          }
+        }
+      }
+
+      // JSON-LD types — useful for context (e.g. "product", "article")
+      const jsonLdTypes = signal.data.jsonLdTypes as string[] | undefined;
+      if (jsonLdTypes) {
+        for (const t of jsonLdTypes) {
+          const lower = t.toLowerCase();
+          if (lower.length >= 3 && !STOP_WORDS.has(lower)) {
+            scores.set(lower, (scores.get(lower) ?? 0) + 1.5 * recency * engagement);
+          }
+        }
+      }
     }
 
     if (signal.type === 'navigation') {
       const to = String(signal.data.to ?? '');
       for (const seg of extractUrlTopics(to)) {
         scores.set(seg, (scores.get(seg) ?? 0) + 1.0 * recency * engagement);
+      }
+    }
+
+    // Hover dwell — user lingered on a content block, extract its text as topic signal
+    if (signal.type === 'hover_dwell') {
+      const blockText = String(signal.data.blockText ?? '');
+      if (blockText) {
+        for (const word of extractTopicWords(blockText)) {
+          scores.set(word, (scores.get(word) ?? 0) + 2.0 * recency * engagement);
+        }
+      }
+    }
+
+    // Viewport block visibility — user read a section for 2s+, weight by duration
+    if (signal.type === 'viewport_block_visibility') {
+      const blockText = String(signal.data.blockText ?? '');
+      const durationMs = Number(signal.data.durationMs ?? 0);
+      if (blockText) {
+        // Longer dwell = stronger signal: 2s=1.0x, 5s=2.0x, 10s+=3.0x
+        const durationWeight = Math.min(3.0, durationMs / 5000 + 0.5);
+        for (const word of extractTopicWords(blockText)) {
+          scores.set(word, (scores.get(word) ?? 0) + durationWeight * recency * engagement);
+        }
       }
     }
   }
@@ -425,19 +505,32 @@ function normalizePageUrl(url: string): string | null {
 function extractUrlTopics(url: string): string[] {
   try {
     const pathname = new URL(url).pathname;
-    return pathname
+    const topics: string[] = [];
+    const segments = pathname
       .split('/')
       .filter((s) => s.length >= 2 && !/^\d+$/.test(s))
-      .map((s) => s.toLowerCase().replace(/[^a-z0-9-]/g, ''))
-      .filter((s) =>
-        s.length >= 2 &&
-        s.length <= 25 &&
-        !STOP_WORDS.has(s) &&
-        // Filter URL slugs ending in html/htm
-        !/html?$/.test(s) &&
-        // Filter long slugs with 3+ dashes (URL paths, not product names)
-        !(s.includes('-') && s.split('-').length > 3)
-      );
+      .map((s) => s.toLowerCase().replace(/\.html?$/, '').replace(/[^a-z0-9-]/g, ''));
+
+    for (const seg of segments) {
+      if (!seg || seg.length < 2 || STOP_WORDS.has(seg)) continue;
+
+      // Keep the full segment if it's short enough (e.g. "x5", "x-models")
+      if (seg.length <= 25) {
+        topics.push(seg);
+      }
+
+      // Also split dashed segments into individual words
+      // "sports-activity-vehicle" → ["sports", "activity", "vehicle"]
+      if (seg.includes('-')) {
+        for (const part of seg.split('-')) {
+          if (part.length >= 2 && !STOP_WORDS.has(part) && !/^\d+$/.test(part)) {
+            topics.push(part);
+          }
+        }
+      }
+    }
+
+    return [...new Set(topics)];
   } catch {
     return [];
   }
@@ -445,15 +538,24 @@ function extractUrlTopics(url: string): string[] {
 
 /** Extract meaningful topic words from text (2+ chars, not stop words). */
 function extractTopicWords(text: string): string[] {
-  return text
+  const words: string[] = [];
+  const tokens = text
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, ' ')
-    .split(/\s+/)
-    .filter((w) =>
-      w.length >= 2 &&
-      w.length <= 25 &&
-      !STOP_WORDS.has(w) &&
-      !/html?$/.test(w) &&
-      !(w.includes('-') && w.split('-').length > 3)
-    );
+    .split(/\s+/);
+
+  for (const w of tokens) {
+    if (w.length < 2 || w.length > 25 || STOP_WORDS.has(w) || /html?$/.test(w)) continue;
+    words.push(w);
+    // Also split dashed words (e.g. "sports-activity" → "sports", "activity")
+    if (w.includes('-')) {
+      for (const part of w.split('-')) {
+        if (part.length >= 2 && !STOP_WORDS.has(part) && !/^\d+$/.test(part)) {
+          words.push(part);
+        }
+      }
+    }
+  }
+
+  return [...new Set(words)];
 }
