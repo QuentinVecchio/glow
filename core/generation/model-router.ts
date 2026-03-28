@@ -19,17 +19,17 @@ export interface ModelRouter {
 /** Default task-to-model mapping. */
 export const DEFAULT_MODEL_MAP: Record<GenerationTask, GenerationModel> = {
   content_fill: 'gpt-oss-120b',
-  layout_adapt: 'glm-4.7',
-  atom_select: 'glm-4.7-flash',
-  compliance_check: 'glm-4.7-flash',
+  layout_adapt: 'zai-glm-4.7',
+  atom_select: 'llama3.1-8b',
+  compliance_check: 'llama3.1-8b',
 };
 
 /** Fallback chain when primary model is unavailable or too slow. */
 export const FALLBACK_CHAIN: GenerationModel[] = [
+  'qwen-3-235b-a22b-instruct-2507',
   'gpt-oss-120b',
-  'glm-4.7',
-  'glm-4.7-flash',
-  'llama-3.3-8b',
+  'zai-glm-4.7',
+  'llama3.1-8b',
 ];
 
 /**
@@ -38,9 +38,9 @@ export const FALLBACK_CHAIN: GenerationModel[] = [
  */
 const MODEL_LATENCY_ESTIMATES: Record<GenerationModel, number> = {
   'gpt-oss-120b': 1200,
-  'glm-4.7': 800,
-  'glm-4.7-flash': 400,
-  'llama-3.3-8b': 600,
+  'qwen-3-235b-a22b-instruct-2507': 1500,
+  'zai-glm-4.7': 800,
+  'llama3.1-8b': 600,
 };
 
 /**

@@ -429,6 +429,7 @@ function extractPageMetadata(): {
   breadcrumbs?: string[];
   jsonLdTypes?: string[];
   jsonLdNames?: string[];
+  pageTopics?: string[];
 } {
   const result: Record<string, unknown> = {};
 
@@ -480,6 +481,97 @@ function extractPageMetadata(): {
   });
   if (jsonLdTypes.length > 0) result.jsonLdTypes = [...new Set(jsonLdTypes)].slice(0, 5);
   if (jsonLdNames.length > 0) result.jsonLdNames = [...new Set(jsonLdNames)].slice(0, 10);
+
+  // Build 5 curated page topics from the metadata we just extracted
+  result.pageTopics = buildPageTopics(
+    headings,
+    jsonLdNames,
+    (result.ogTitle as string) ?? '',
+    document.title,
+    (result.breadcrumbs as string[]) ?? [],
+  );
+
+  return result;
+}
+
+/** Stop words for topic filtering. */
+const TOPIC_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has',
+  'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may',
+  'to', 'of', 'in', 'for', 'on', 'with', 'at', 'by', 'from', 'and', 'or',
+  'but', 'not', 'no', 'if', 'so', 'than', 'too', 'very', 'just', 'also',
+  'more', 'how', 'what', 'when', 'where', 'which', 'who', 'why', 'all',
+  'home', 'page', 'site', 'website', 'com', 'www', 'http', 'https',
+  'click', 'here', 'read', 'learn', 'view', 'see', 'new', 'get',
+  // Promotional/transactional words that aren't topics
+  'lease', 'finance', 'offer', 'offers', 'deal', 'deals', 'discount',
+  'discover', 'explore', 'around', 'you', 'your', 'our', 'now', 'today',
+  'per', 'month', 'months', 'signing', 'due', 'qualified', 'buyers',
+  'available', 'select', 'details',
+]);
+
+/**
+ * Build 5 curated page topics from extracted metadata.
+ * Preserves meaningful phrases and deduplicates.
+ */
+function buildPageTopics(
+  headings: string[],
+  jsonLdNames: string[],
+  ogTitle: string,
+  pageTitle: string,
+  breadcrumbs: string[],
+): string[] {
+  const scores = new Map<string, number>();
+
+  function addPhrase(text: string, weight: number): void {
+    const clean = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 2) return;
+    // Keep as phrase if short enough
+    const words = clean.split(' ').filter(w => w.length > 1 && !TOPIC_STOP_WORDS.has(w));
+    if (words.length === 0) return;
+    const phrase = words.slice(0, 5).join(' ');
+    if (phrase.length >= 2) {
+      scores.set(phrase, (scores.get(phrase) ?? 0) + weight);
+    }
+  }
+
+  // JSON-LD names — highest signal
+  for (const name of jsonLdNames) addPhrase(name, 10);
+
+  // H1 headings — skip promotional/transactional ones
+  const PROMO_PATTERN = /\b(lease|finance|from \$|starting at|\$\d|per month|due at signing|save \$|now thro|offer|deals?|discount|free shipping)\b/i;
+  for (const h of headings.slice(0, 3)) {
+    if (!PROMO_PATTERN.test(h)) {
+      addPhrase(h, 8);
+    }
+  }
+
+  // OG title (strip site name suffix)
+  if (ogTitle) addPhrase(ogTitle.replace(/\s*[|–—]\s*[^|–—]*$/, ''), 7);
+
+  // Page title (strip site name suffix)
+  addPhrase(pageTitle.replace(/\s*[|–—]\s*[^|–—]*$/, ''), 5);
+
+  // Breadcrumbs (skip "Home")
+  for (const crumb of breadcrumbs.filter(c => c.toLowerCase() !== 'home')) {
+    addPhrase(crumb, 6);
+  }
+
+  // URL path segments
+  for (const seg of location.pathname.split('/').filter(s => s.length > 1)) {
+    addPhrase(seg.replace(/\.html?$/, '').replace(/-/g, ' '), 4);
+  }
+
+  // Rank and deduplicate
+  const ranked = [...scores.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  const result: string[] = [];
+  for (const topic of ranked) {
+    if (result.length >= 5) break;
+    const isDuplicate = result.some(existing =>
+      existing.includes(topic) || topic.includes(existing)
+    );
+    if (!isDuplicate) result.push(topic);
+  }
 
   return result;
 }

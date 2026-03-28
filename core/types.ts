@@ -239,6 +239,8 @@ export interface PageVisitData {
   jsonLdTypes?: string[];
   /** Human-readable names from JSON-LD (e.g. product name). */
   jsonLdNames?: string[];
+  /** 5 curated topics that define the page (phrases, not individual words). */
+  pageTopics?: string[];
 }
 
 export interface ScrollDepthData {
@@ -300,9 +302,9 @@ export interface ViewportBlockVisibilityData {
 
 export type GenerationModel =
   | 'gpt-oss-120b'
-  | 'glm-4.7'
-  | 'glm-4.7-flash'
-  | 'llama-3.3-8b';
+  | 'qwen-3-235b-a22b-instruct-2507'
+  | 'zai-glm-4.7'
+  | 'llama3.1-8b';
 
 export type GenerationTask =
   | 'content_fill'

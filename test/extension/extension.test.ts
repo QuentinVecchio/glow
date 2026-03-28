@@ -432,7 +432,7 @@ describe('Panel components', () => {
             templateId: 'mid-block',
             atomIds: [],
             generationTimeMs: 500,
-            model: 'glm-4.7-flash',
+            model: 'llama3.1-8b',
             confidence: 0.7,
           },
         ],

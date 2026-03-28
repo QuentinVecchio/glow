@@ -95,20 +95,20 @@ export function renderGenerationReport(
           <span class="gr-tmpl-id">${esc(tr.templateId.slice(0, 40))}</span>
           ${tr.generationTimeMs ? `<span class="gr-tmpl-time">${tr.generationTimeMs}ms</span>` : ''}
         </div>
-        <div class="gr-tmpl-body" style="display:none;">
+        <div class="gr-tmpl-body">
           <div class="gr-detail-row"><span class="gr-label">Selector</span><code class="gr-code">${esc(tr.selector)}</code></div>
           <div class="gr-detail-row"><span class="gr-label">Slots</span><span>${tr.slotCount}</span></div>
           ${tr.model ? `<div class="gr-detail-row"><span class="gr-label">Model</span><span>${esc(tr.model)}</span></div>` : ''}
           ${tr.reason ? `<div class="gr-detail-row"><span class="gr-label">Why</span><span class="gr-reason">${esc(tr.reason)}</span></div>` : ''}
     `;
 
-    // Show what the AI was asked (prompt)
+    // Show what the AI was asked (prompt) — expanded by default
     if (tr.prompt) {
       html += `
         <div class="gr-prompt-section">
-          <div class="gr-prompt-title" data-gr-toggle>What was sent to the LLM</div>
-          <div class="gr-prompt-body" style="display:none;">
-            <div class="gr-prompt-label">System prompt <span class="gr-muted">(${tr.prompt.estimatedTokens} est. tokens)</span></div>
+          <div class="gr-prompt-title" data-gr-toggle>Prompt sent to the LLM <span class="gr-muted">(${tr.prompt.estimatedTokens} est. tokens)</span></div>
+          <div class="gr-prompt-body">
+            <div class="gr-prompt-label">System prompt</div>
             <pre class="gr-prompt-text">${esc(tr.prompt.system)}</pre>
             <div class="gr-prompt-label">User prompt</div>
             <pre class="gr-prompt-text">${esc(tr.prompt.user)}</pre>
@@ -117,12 +117,12 @@ export function renderGenerationReport(
       `;
     }
 
-    // Show what the AI responded
+    // Show what the AI responded — expanded by default
     if (tr.response) {
       html += `
         <div class="gr-prompt-section">
           <div class="gr-prompt-title" data-gr-toggle>Raw LLM response</div>
-          <pre class="gr-prompt-text" style="display:none;">${esc(tr.response)}</pre>
+          <pre class="gr-prompt-text">${esc(tr.response)}</pre>
         </div>
       `;
     }

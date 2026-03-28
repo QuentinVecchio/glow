@@ -36,9 +36,9 @@ export const CEREBRAS_BASE_URL = 'https://api.cerebras.ai/v1';
 
 export const MODEL_IDS: Record<GenerationModel, string> = {
   'gpt-oss-120b': 'gpt-oss-120b',
-  'glm-4.7': 'glm-4.7',
-  'glm-4.7-flash': 'glm-4.7-flash',
-  'llama-3.3-8b': 'llama-3.3-8b',
+  'qwen-3-235b-a22b-instruct-2507': 'qwen-3-235b-a22b-instruct-2507',
+  'zai-glm-4.7': 'zai-glm-4.7',
+  'llama3.1-8b': 'llama3.1-8b',
 };
 
 /** OpenAI-compatible chat completion API response. */

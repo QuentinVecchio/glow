@@ -157,11 +157,11 @@ async function initOrchestrator(siteId?: string): Promise<DefaultOrchestrator | 
 /** Track the last known page URL per tab for use in explicit generation. */
 const tabPageUrls = new Map<number, string>();
 
-/** Accumulated signals across all batches for each tab (full browsing session). */
-const tabAccumulatedSignals = new Map<number, import('@glow/core').Signal[]>();
+/** Accumulated page_visit signals for the journey summary at generation time. */
+const tabPageVisits = new Map<number, import('@glow/core').Signal[]>();
 
-/** Max signals to keep per tab to bound memory. */
-const MAX_ACCUMULATED_SIGNALS = 500;
+/** Max page visits to keep per tab. */
+const MAX_PAGE_VISITS = 50;
 
 /** Track the generation source for chatgpt signals per tab. */
 const tabHasChatGptSignals = new Map<number, boolean>();
@@ -286,18 +286,22 @@ async function handleSignalBatch(
     signal: msg.signals[msg.signals.length - 1],
   });
 
-  // Accumulate signals across batches so topic extraction sees the full session
-  const accumulated = tabAccumulatedSignals.get(tabId) ?? [];
-  accumulated.push(...msg.signals);
-  // Trim to keep memory bounded — keep most recent signals
-  if (accumulated.length > MAX_ACCUMULATED_SIGNALS) {
-    accumulated.splice(0, accumulated.length - MAX_ACCUMULATED_SIGNALS);
+  // Accumulate only page_visit signals for the journey summary at generation time.
+  // Other signal types (scroll, hover, click) are only needed for topic extraction
+  // which happens incrementally below.
+  const pageVisits = tabPageVisits.get(tabId) ?? [];
+  for (const sig of msg.signals) {
+    if (sig.type === 'page_visit') pageVisits.push(sig);
   }
-  tabAccumulatedSignals.set(tabId, accumulated);
+  if (pageVisits.length > MAX_PAGE_VISITS) {
+    pageVisits.splice(0, pageVisits.length - MAX_PAGE_VISITS);
+  }
+  tabPageVisits.set(tabId, pageVisits);
 
-  // Update intent state using ALL accumulated signals (not just this batch)
+  // Update intent with only the NEW batch signals. Topic state carries forward
+  // via decay in extractTopicsFromSignals — no need to re-process old signals.
   const currentIntent = tabIntents.get(tabId) ?? null;
-  const intent = intentEngine.ingestSignals(currentIntent, accumulated);
+  const intent = intentEngine.ingestSignals(currentIntent, msg.signals);
   persistIntent(tabId, intent);
 
   // Sync intent to orchestrator so it's ready when Generate is clicked
@@ -390,6 +394,11 @@ async function handleGenerate(
       console.log(`[glow] Synced intent: archetype=${currentIntent.archetype}, confidence=${currentIntent.confidence.toFixed(3)}, topics=[${currentIntent.topics.join(', ')}]`);
     }
 
+    // Restore the page to its original state before regenerating
+    if (tabId > 0) {
+      chrome.tabs.sendMessage(tabId, { type: 'RESTORE_ALL' });
+    }
+
     // Clear generated templates so all positions get fresh blocks
     orchestrator.clearGeneratedTemplates(session_.sessionId);
 
@@ -398,7 +407,7 @@ async function handleGenerate(
       session_.sessionId,
       pageUrl,
       [], // empty signals — intent already accumulated
-      { explicitGeneration: true, llmoPrompts: msg.llmoPrompts, accumulatedSignals: tabAccumulatedSignals.get(tabId) ?? [] },
+      { explicitGeneration: true, llmoPrompts: msg.llmoPrompts, accumulatedSignals: tabPageVisits.get(tabId) ?? [], modelOverride: msg.modelOverride },
     );
 
     console.log(`[glow] Result: archetype=${result.intent.archetype}, confidence=${result.intent.confidence.toFixed(3)}, blocks=${result.blocks.length}, totalTime=${result.totalTimeMs}ms`);
@@ -494,7 +503,7 @@ async function handleClearAll(tabId: number): Promise<void> {
   // Clear per-tab state
   tabIntents.delete(tabId);
   tabPageUrls.delete(tabId);
-  tabAccumulatedSignals.delete(tabId);
+  tabPageVisits.delete(tabId);
   tabHasChatGptSignals.delete(tabId);
   processingTabs.delete(tabId);
 

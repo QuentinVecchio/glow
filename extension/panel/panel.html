@@ -1093,6 +1093,26 @@
         <div class="field-hint">Leave empty to use the built-in key</div>
       </div>
       <div class="settings-field">
+        <label for="settings-model">Generation Model</label>
+        <select id="settings-model" style="
+          width: 100%;
+          background: var(--glow-surface);
+          border: 1px solid var(--glow-border);
+          border-radius: 6px;
+          padding: 8px 10px;
+          color: var(--glow-text);
+          font-size: 12px;
+          outline: none;
+        ">
+          <option value="auto">Auto (route by budget)</option>
+          <option value="gpt-oss-120b">GPT-OSS-120B</option>
+          <option value="qwen-3-235b-a22b-instruct-2507">Qwen 3 235B</option>
+          <option value="zai-glm-4.7">ZAI GLM-4.7</option>
+          <option value="llama3.1-8b">Llama 3.1 8B</option>
+        </select>
+        <div class="field-hint">Model used for content generation</div>
+      </div>
+      <div class="settings-field">
         <label for="settings-server-host">Worker Host</label>
         <input type="text" id="settings-server-host" placeholder="https://quentin-glow-worker.franklin-prod.workers.dev" />
         <div class="field-hint">Glow Worker URL for production mode</div>

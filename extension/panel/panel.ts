@@ -53,6 +53,7 @@ const llmImportBtn = document.getElementById('llm-import-btn')!;
 const llmImportFile = document.getElementById('llm-import-file') as HTMLInputElement;
 const llmImportStatus = document.getElementById('llm-import-status')!;
 const contentSearch = document.getElementById('content-search') as HTMLInputElement;
+const settingsModel = document.getElementById('settings-model') as HTMLSelectElement;
 
 // ---------------------------------------------------------------------------
 // Tab navigation
@@ -95,6 +96,13 @@ chrome.runtime.sendMessage({ type: 'GET_SERVER_HOST' }, (response) => {
   }
 });
 
+// Load model setting
+chrome.storage.local.get('generation_model', (result) => {
+  if (result.generation_model) {
+    settingsModel.value = result.generation_model;
+  }
+});
+
 settingsSaveBtn.addEventListener('click', () => {
   let saved = 0;
   let total = 0;
@@ -122,7 +130,13 @@ settingsSaveBtn.addEventListener('click', () => {
     });
   }
 
-  if (total === 0) showSettingsSaved();
+  // Always save model selection
+  const model = settingsModel.value;
+  total++;
+  chrome.storage.local.set({ generation_model: model }, () => {
+    saved++;
+    if (saved === total) showSettingsSaved();
+  });
 });
 
 function showSettingsSaved(): void {
@@ -542,7 +556,7 @@ function triggerGenerate(source: GenerationSource): void {
     updateStatus('generating');
 
     chrome.runtime.sendMessage(
-      { type: 'GENERATE', source, tabId, llmoPrompts: llmPrompts.length > 0 ? llmPrompts : undefined },
+      { type: 'GENERATE', source, tabId, llmoPrompts: llmPrompts.length > 0 ? llmPrompts : undefined, modelOverride: settingsModel.value !== 'auto' ? settingsModel.value : undefined },
       (response) => {
         const blockCount = response?.blocks?.length ?? 0;
         generateStatus.textContent = blockCount > 0

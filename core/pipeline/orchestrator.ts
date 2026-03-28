@@ -92,7 +92,7 @@ export class DefaultOrchestrator implements Orchestrator {
     sessionId: string,
     pageUrl: string,
     signals: Signal[],
-    options?: { explicitGeneration?: boolean; llmoPrompts?: LlmoPromptEntry[]; accumulatedSignals?: Signal[] },
+    options?: { explicitGeneration?: boolean; llmoPrompts?: LlmoPromptEntry[]; accumulatedSignals?: Signal[]; modelOverride?: string },
   ): Promise<PipelineResult> {
     const budgetMs = options?.explicitGeneration ? MAX_EXPLICIT_GENERATION_TIME_MS : MAX_GENERATION_TIME_MS;
     const budget = new TimeBudget(budgetMs);
@@ -154,7 +154,7 @@ export class DefaultOrchestrator implements Orchestrator {
             templateId: 'cached',
             atomIds: [],
             generationTimeMs: 0,
-            model: 'glm-4.7-flash',
+            model: 'llama3.1-8b',
             confidence: intent.confidence,
           },
         ],
@@ -358,6 +358,8 @@ export class DefaultOrchestrator implements Orchestrator {
 
     const accumulatedSignals = options?.accumulatedSignals ?? [];
 
+    const modelOverride = options?.modelOverride as GenerationModel | undefined;
+
     const blockPromises = blocksToGenerate.map((template) =>
       this.generateBlock(
         template,
@@ -367,6 +369,7 @@ export class DefaultOrchestrator implements Orchestrator {
         pagePrompts,
         pageUrl,
         accumulatedSignals,
+        modelOverride,
       ),
     );
 
@@ -444,6 +447,7 @@ export class DefaultOrchestrator implements Orchestrator {
     llmoPrompts: LlmoPromptEntry[] = [],
     pageUrl: string = '',
     accumulatedSignals: Signal[] = [],
+    modelOverride?: GenerationModel,
   ): Promise<BlockReplacement | null> {
     const reportDetail: { prompt?: { system: string; user: string; estimatedTokens: number }; response?: string; skipReason?: string } = {};
     this._blockReportDetails.set(template.id, reportDetail);
@@ -455,12 +459,19 @@ export class DefaultOrchestrator implements Orchestrator {
     // CC-2.4.4: If less than 500ms remaining, skip
     if (remainingMs < 500) { reportDetail.skipReason = 'less than 500ms remaining'; return null; }
 
-    // Route to the appropriate model
-    const routing = this.modelRouter.route('content_fill', remainingMs);
+    // Route to the appropriate model (or use override from settings)
+    const routing = modelOverride
+      ? { model: modelOverride, reason: `user override: ${modelOverride}`, fallback: this.modelRouter.route('content_fill', remainingMs).fallback }
+      : this.modelRouter.route('content_fill', remainingMs);
+
+    // Filter atoms to useful content types — captions waste prompt tokens
+    const USEFUL_ATOM_TYPES = new Set(['headline', 'subheading', 'body', 'cta', 'list-item', 'stat']);
+    let effectiveAtoms = atoms
+      .filter((a) => USEFUL_ATOM_TYPES.has(a.contentType))
+      .slice(0, 5);
 
     // If template has image slots, try to find image atoms; if none exist, skip image slots
     const hasImageSlots = template.slots.some((s) => s.type === 'image');
-    let effectiveAtoms = atoms;
     let effectiveSlots = template.slots;
 
     if (hasImageSlots) {

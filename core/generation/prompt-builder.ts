@@ -262,100 +262,51 @@ function buildTopicGuidance(intent: IntentVector): string {
 function buildJourneySummary(signals: Signal[]): string {
   if (signals.length === 0) return '';
 
-  // Collect page visits with metadata
   interface PageVisit {
     url: string;
-    title: string;
-    headings: string[];
-    breadcrumbs: string[];
-    jsonLdNames: string[];
-    engagement: number; // accumulated engagement score
-    clicks: string[];   // clicked text on this page
+    pageTopics: string[];
+    pathLabel: string;
   }
 
   const pages = new Map<string, PageVisit>();
   const pageOrder: string[] = [];
 
   for (const signal of signals) {
+    if (signal.type !== 'page_visit') continue;
     const pageKey = normalizeUrl(signal.pageUrl);
-    if (!pageKey) continue;
+    if (!pageKey || pages.has(pageKey)) continue;
 
-    if (signal.type === 'page_visit') {
-      if (!pages.has(pageKey)) {
-        pageOrder.push(pageKey);
-        pages.set(pageKey, {
-          url: signal.pageUrl,
-          title: String(signal.data.title ?? ''),
-          headings: (signal.data.headings as string[] ?? []).slice(0, 3),
-          breadcrumbs: signal.data.breadcrumbs as string[] ?? [],
-          jsonLdNames: signal.data.jsonLdNames as string[] ?? [],
-          engagement: 0,
-          clicks: [],
-        });
-      }
-    }
+    // Build a readable page label from the URL path
+    let pathLabel = '';
+    try {
+      pathLabel = new URL(signal.pageUrl).pathname
+        .split('/').filter(s => s.length > 0)
+        .map(s => s.replace(/\.html?$/, '').replace(/-/g, ' '))
+        .join(' > ');
+    } catch { /* ignore */ }
 
-    const page = pages.get(pageKey);
-    if (!page) continue;
+    const pageTopics = (signal.data.pageTopics as string[] ?? []).slice(0, 5);
 
-    if (signal.type === 'scroll_depth') {
-      const depth = Number(signal.data.maxDepth ?? 0);
-      page.engagement += depth * 2;
-    }
-    if (signal.type === 'click_target') {
-      const text = String(signal.data.text ?? '').trim();
-      if (text.length > 2 && text.length < 80 && page.clicks.length < 5) {
-        page.clicks.push(text);
-      }
-      page.engagement += 1;
-    }
-    if (signal.type === 'viewport_block_visibility') {
-      page.engagement += 0.5;
-    }
-    if (signal.type === 'hover_dwell') {
-      page.engagement += 0.3;
-    }
+    pageOrder.push(pageKey);
+    pages.set(pageKey, { url: signal.pageUrl, pageTopics, pathLabel });
   }
 
   if (pages.size === 0) return '';
 
-  // Build the summary — ordered by visit time, with engagement info
   const lines: string[] = ['## Browsing Journey'];
   lines.push(`The user visited ${pages.size} page${pages.size > 1 ? 's' : ''} on this site:\n`);
 
   for (const key of pageOrder) {
     const page = pages.get(key)!;
-    // Page title or best available name
-    const name = page.jsonLdNames[0] ?? page.title ?? page.url;
-    const cleanName = name.replace(/\s*[|–—]\s*.*$/, '').trim(); // strip " | Site Name" suffix
-
-    let line = `- **${cleanName}**`;
-
-    // Add breadcrumb context if available
-    if (page.breadcrumbs.length > 1) {
-      line += ` (${page.breadcrumbs.join(' > ')})`;
+    // Use the first page topic as the page name, or the URL path
+    const name = page.pageTopics[0] ?? page.pathLabel ?? key;
+    let line = `- **${name}**`;
+    if (page.pathLabel) {
+      line += ` (/${page.pathLabel})`;
     }
-
-    // Add engagement indicator
-    if (page.engagement > 4) {
-      line += ' — high engagement';
-    } else if (page.engagement > 2) {
-      line += ' — moderate engagement';
+    if (page.pageTopics.length > 1) {
+      line += `\n  Topics: ${page.pageTopics.slice(1).join(', ')}`;
     }
-
-    // Add key headings if not redundant with title
-    const uniqueHeadings = page.headings.filter(h =>
-      h.toLowerCase() !== cleanName.toLowerCase() && h.length > 3
-    );
-    if (uniqueHeadings.length > 0) {
-      line += `\n  Sections: ${uniqueHeadings.slice(0, 3).join(', ')}`;
-    }
-
-    // Add key clicks
-    if (page.clicks.length > 0) {
-      line += `\n  Clicked: ${page.clicks.slice(0, 3).map(c => `"${c}"`).join(', ')}`;
-    }
-
     lines.push(line);
   }
 

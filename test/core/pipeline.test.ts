@@ -426,14 +426,14 @@ describe('Model Router', () => {
     expect(decision.reason).toContain('Default model');
   });
 
-  it('routes layout_adapt to GLM-4.7', () => {
+  it('routes layout_adapt to ZAI GLM-4.7', () => {
     const decision = router.route('layout_adapt', 2000);
-    expect(decision.model).toBe('glm-4.7');
+    expect(decision.model).toBe('zai-glm-4.7');
   });
 
-  it('routes atom_select to GLM-4.7-Flash', () => {
+  it('routes atom_select to Llama 3.1 8B', () => {
     const decision = router.route('atom_select', 2000);
-    expect(decision.model).toBe('glm-4.7-flash');
+    expect(decision.model).toBe('llama3.1-8b');
   });
 
   it('downgrades to faster model when budget is tight', () => {

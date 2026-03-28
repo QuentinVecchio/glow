@@ -202,42 +202,135 @@ const STOP_WORDS = new Set([
   'packages', 'package', 'series', 'system', 'systems',
 ]);
 
-/** Extract page-level topics from meta tags, JSON-LD, and headings. */
+/**
+ * Extract the 5 most important topics that define the current page.
+ * Uses a weighted scoring approach across multiple sources, preserving
+ * meaningful phrases (e.g. "BMW X5") instead of just individual words.
+ */
 function extractPageTopics(): string[] {
-  const topics: string[] = [];
+  const scores = new Map<string, number>();
 
-  // Meta description and keywords
-  const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute('content') ?? '';
-  const metaKeywords = document.querySelector('meta[name="keywords"]')?.getAttribute('content') ?? '';
-  topics.push(...extractKeywords(metaDesc));
-  topics.push(...metaKeywords.split(',').map(k => k.trim().toLowerCase()).filter(k => k.length > 2));
+  function addTopic(text: string, weight: number): void {
+    const clean = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').trim();
+    if (!clean || clean.length < 2 || STOP_WORDS.has(clean)) return;
+    scores.set(clean, (scores.get(clean) ?? 0) + weight);
+  }
 
-  // OG tags
-  const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') ?? '';
-  const ogDesc = document.querySelector('meta[property="og:description"]')?.getAttribute('content') ?? '';
-  topics.push(...extractKeywords(ogTitle));
-  topics.push(...extractKeywords(ogDesc));
+  function addPhrase(text: string, weight: number): void {
+    const clean = text.toLowerCase().replace(/[^a-z0-9\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 2) return;
 
-  // JSON-LD — only extract @type and human-readable name/about fields, skip URLs
+    // Add the full phrase (if it's short enough to be a topic)
+    if (clean.length <= 40 && clean.split(' ').length <= 5) {
+      // Skip if entirely stop words
+      const words = clean.split(' ').filter(w => w.length > 1 && !STOP_WORDS.has(w));
+      if (words.length > 0) {
+        addTopic(words.join(' '), weight);
+      }
+    }
+
+    // Also add individual significant words at lower weight
+    for (const word of clean.split(' ')) {
+      if (word.length > 2 && !STOP_WORDS.has(word) && !/^\d+$/.test(word)) {
+        addTopic(word, weight * 0.3);
+      }
+    }
+  }
+
+  // 1. JSON-LD names — highest signal (product name, article title)
   document.querySelectorAll('script[type="application/ld+json"]').forEach(script => {
     try {
       const data = JSON.parse(script.textContent ?? '');
-      if (data['@type']) topics.push(data['@type'].toLowerCase());
-      if (data.name && typeof data.name === 'string') topics.push(...extractKeywords(data.name));
-      if (data.about) {
-        const aboutText = typeof data.about === 'string' ? data.about : data.about?.name ?? '';
-        if (aboutText) topics.push(...extractKeywords(aboutText));
-      }
-    } catch { /* ignore parse errors */ }
+      if (data.name && typeof data.name === 'string') addPhrase(data.name, 10);
+      if (data['@type']) addTopic(String(data['@type']).toLowerCase(), 3);
+      if (data.category) addPhrase(String(data.category), 6);
+      if (data.brand?.name) addPhrase(String(data.brand.name), 8);
+      if (data.about?.name) addPhrase(String(data.about.name), 7);
+    } catch { /* ignore */ }
   });
 
-  // H1 headings
+  // 2. H1 — primary page heading, very strong signal
   document.querySelectorAll('h1').forEach(h1 => {
-    topics.push(...extractKeywords(h1.textContent ?? ''));
+    const text = (h1.textContent ?? '').trim();
+    if (text) addPhrase(text, 8);
   });
 
-  // Deduplicate
-  return [...new Set(topics)].filter(t => t.length > 2);
+  // 3. OG title — often cleaner than <title>
+  const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim();
+  if (ogTitle) {
+    // Strip site name suffix (e.g. "BMW X5 | BMW USA" → "BMW X5")
+    const cleaned = ogTitle.replace(/\s*[|–—]\s*[^|–—]*$/, '').trim();
+    addPhrase(cleaned, 7);
+  }
+
+  // 4. Page title
+  const titleCleaned = document.title.replace(/\s*[|–—]\s*[^|–—]*$/, '').trim();
+  if (titleCleaned) addPhrase(titleCleaned, 5);
+
+  // 5. Meta keywords (if present — some sites still use them)
+  const metaKeywords = document.querySelector('meta[name="keywords"]')?.getAttribute('content') ?? '';
+  if (metaKeywords) {
+    for (const kw of metaKeywords.split(',').map(k => k.trim()).filter(k => k.length > 1)) {
+      addPhrase(kw, 6);
+    }
+  }
+
+  // 6. URL path segments
+  const pathSegments = location.pathname
+    .split('/')
+    .filter(s => s.length > 1)
+    .map(s => s.replace(/\.html?$/, '').replace(/-/g, ' ').trim())
+    .filter(s => s.length > 1 && !STOP_WORDS.has(s));
+  for (const seg of pathSegments) {
+    addPhrase(seg, 4);
+  }
+
+  // 7. Meta description — lower weight, broad context
+  const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute('content')?.trim();
+  if (metaDesc) {
+    // Only extract key phrases, not every word
+    const sentences = metaDesc.split(/[.!?]/).filter(s => s.trim().length > 5);
+    for (const sentence of sentences.slice(0, 2)) {
+      // Extract noun-phrase-like chunks (2-4 word sequences of non-stop words)
+      const words = sentence.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/);
+      const chunk: string[] = [];
+      for (const w of words) {
+        if (w.length > 2 && !STOP_WORDS.has(w)) {
+          chunk.push(w);
+          if (chunk.length >= 4) {
+            addTopic(chunk.join(' '), 2);
+            chunk.shift();
+          }
+        } else {
+          if (chunk.length >= 1 && chunk.length <= 4) {
+            addTopic(chunk.join(' '), 2);
+          }
+          chunk.length = 0;
+        }
+      }
+      if (chunk.length >= 1 && chunk.length <= 4) {
+        addTopic(chunk.join(' '), 2);
+      }
+    }
+  }
+
+  // Rank and return top 5
+  const ranked = [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([topic]) => topic);
+
+  // Deduplicate: if a shorter topic is a substring of a higher-ranked one, skip it
+  const result: string[] = [];
+  for (const topic of ranked) {
+    if (result.length >= 5) break;
+    const isDuplicate = result.some(existing =>
+      existing.includes(topic) || topic.includes(existing)
+    );
+    if (!isDuplicate) result.push(topic);
+  }
+
+  console.log(`[glow] Page topics: ${result.join(', ')}`);
+  return result;
 }
 
 /** Extract significant keywords from a text string. */

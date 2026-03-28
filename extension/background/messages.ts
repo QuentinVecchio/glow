@@ -125,6 +125,8 @@ export interface GenerateMessage {
   source: GenerationSource;
   tabId?: number;
   llmoPrompts?: import('@glow/core').LlmoPromptEntry[];
+  /** Override the model used for generation. When absent, auto-route by budget. */
+  modelOverride?: string;
 }
 
 export interface ClearAllMessage {
